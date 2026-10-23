@@ -8,6 +8,7 @@
   import ShapeLibrary from './ShapeLibrary.svelte';
   import TransformPanel from './TransformPanel.svelte';
   import TopBar from './TopBar.svelte';
+  import AkseNewProjectModal from './AkseNewProjectModal.svelte';
   import AkseGuideRunner from './AkseGuideRunner.svelte';
   import type { AkseGuide } from '$lib/guide';
   import type { AkseProject } from '$lib/models';
@@ -135,6 +136,25 @@
   $effect(() => {
     const id = store.project?.id;
     if (id && onProjectIdChange) onProjectIdChange(id);
+  });
+
+  // Autolagre-spørsmål ved app-start: vises maks én gang per mount, kun når
+  // Akse startet med et blankt prosjekt og sky-lagring er skrivbar. $effect
+  // (ikke onMount) fordi session kan bli autentisert asynkront i host-apper.
+  // Dukker initialProject/loadError opp (også asynkront), avlyses spørsmålet.
+  let showAutosavePrompt = $state(false);
+  let autosavePromptDone = false;
+  $effect(() => {
+    if (initialProject || loadError) {
+      autosavePromptDone = true;
+      showAutosavePrompt = false;
+      return;
+    }
+    if (autosavePromptDone) return;
+    if (!capabilities.cloud.available || !capabilities.cloud.canWrite) return;
+    if (store.readOnly || store.isInCloud) return;
+    autosavePromptDone = true;
+    showAutosavePrompt = true;
   });
 
   // Auto-save: kun for prosjekter som allerede finnes i cloud.
@@ -302,6 +322,9 @@
       <AkseGuideRunner {guide} onClose={() => onGuideClose?.()} />
     {/key}
   {/if}
+  {#if showAutosavePrompt}
+    <AkseNewProjectModal mode="app-start" onClose={() => (showAutosavePrompt = false)} />
+  {/if}
 </div>
 
 <style>
@@ -336,7 +359,11 @@
     width: 100%;
     max-width: 100%;
     min-width: 0;
-    height: 100dvh;
+    /* Standalone fyller Akse hele viewporten. Embeddet under host-chrome må
+       host si hvor høy plassen faktisk er — ellers stikker bunnen av scenen
+       (og alt som er ankret til den) under skjermkanten:
+         .akse-vert { --akse-height: calc(100dvh - 72px); } */
+    height: var(--akse-height, 100dvh);
     overflow: hidden;
   }
   .topbar-slot {
@@ -350,7 +377,10 @@
     align-items: center;
     min-width: 0;
     overflow: hidden;
-    container-type: inline-size;  /* lar TopBar bruke container-queries */
+    /* IKKE container-type her: TopBar rendrer fixed-posisjonerte modaler som
+       DOM-barn av denne, og containment gjør slotten til containing block for
+       fixed-etterkommere i Chrome ≤128 (modalene klemmes inn i topbaren).
+       Query-containeren ligger i stedet inni TopBar, rundt selve toolbaren. */
   }
   .library-slot {
     grid-area: library;

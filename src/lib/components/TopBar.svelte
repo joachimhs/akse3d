@@ -8,6 +8,7 @@
   import { saveAs } from 'file-saver';
   import AkseOpenProjectModal from './AkseOpenProjectModal.svelte';
   import AkseSaveProjectModal from './AkseSaveProjectModal.svelte';
+  import AkseNewProjectModal from './AkseNewProjectModal.svelte';
   import { getAkseConfig } from '$lib/config';
   import { generateUuidIsh } from '$lib/util/uuid';
   import { selectAllOnFocus } from '$lib/util/selectAllOnFocus';
@@ -20,6 +21,7 @@
 
   let showOpenModal = $state(false);
   let showSaveModal = $state(false);
+  let showNewProjectModal = $state(false);
 
   function handleExportSTL() {
     // Gjenbruk den delte motoren: compile() blir cache-treff på geometri som
@@ -42,6 +44,11 @@
 
   function handleNewProject() {
     if (store.readOnly) return;
+    // Innlogget med sky-lagring: modal med autolagre-valg erstatter confirm().
+    if (config.capabilities.cloud.available && config.capabilities.cloud.canWrite) {
+      showNewProjectModal = true;
+      return;
+    }
     if (!confirm(config.texts.topbarConfirmNewProject)) return;
     const user = store.currentUser;
     store.init(
@@ -70,6 +77,7 @@
   let isDirty = $derived(store.hasUnsavedChanges());
 </script>
 
+<div class="toolbar-container">
 <div class="toolbar">
   <div class="akse-logo" title={config.texts.topbarLogoTitle}>
     <i class="fa-solid fa-cube logo-icon"></i>
@@ -241,6 +249,7 @@
     </button>
   {/if}
 </div>
+</div>
 
 {#if showOpenModal}
   <AkseOpenProjectModal onClose={() => (showOpenModal = false)} />
@@ -250,7 +259,21 @@
   <AkseSaveProjectModal onClose={() => (showSaveModal = false)} />
 {/if}
 
+{#if showNewProjectModal}
+  <AkseNewProjectModal mode="new-project" onClose={() => (showNewProjectModal = false)} />
+{/if}
+
 <style>
+  /* Query-container for toolbar-en. Ligger her (og ikke på .topbar-slot i
+     Akse.svelte) fordi containment gjør elementet til containing block for
+     fixed-etterkommere i Chrome ≤128 — modalene under må stå utenfor. */
+  .toolbar-container {
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    container-type: inline-size;
+  }
+
   .toolbar {
     display: flex;
     align-items: center;
@@ -482,7 +505,7 @@
     box-shadow: 0 4px 12px var(--akse-ring, rgba(37, 99, 235, 0.35));
   }
 
-  /* Komprimer til ikoner når toolbar-en blir trang (container = .topbar-slot). */
+  /* Komprimer til ikoner når toolbar-en blir trang (container = .toolbar-container). */
   @container (max-width: 720px) {
     .toolbar { gap: 0.5rem; padding: 0 0.5rem; }
     .project-name { min-width: 90px; max-width: 160px; }

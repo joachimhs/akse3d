@@ -171,6 +171,14 @@ export interface AkseTexts {
   modalSaveSaving: string;
   modalSaveSaved: string;
 
+  // ── Modaler: Nytt prosjekt (autolagre-valg) ──────────────────────────────
+  newProjectModalTitle: string;
+  newProjectModalIntro: string;
+  newProjectModalNameLabel: string;
+  newProjectModalWithAutosave: string;
+  newProjectModalWithoutAutosave: string;
+  newProjectModalSaveError: string;
+
   // ── ScribbleEditor ──────────────────────────────────────────────────────
   scribbleNoPathsError: string;
   scribbleTitle: string;
@@ -280,6 +288,18 @@ export interface AkseTexts {
   sceneRotateCWTooltip: string;       // title CW-knapp: '{axis}' og '{deg}'
   sceneRotateCW: string;              // aria-label CW-knapp
   sceneCompiling: string;             // tekst i kompilerings-overlay
+
+  // ── ViewControls (navigasjons-widgeten nede til venstre i scenen) ─────────
+  sceneViewNavAria: string;           // aria-label på hele widgeten
+  sceneViewOrbitAria: string;         // aria-label på rotasjonskula
+  sceneViewOrbitTooltip: string;      // title på rotasjonskula
+  sceneViewPanAria: string;           // aria-label på styrekorset
+  sceneViewPanDragAria: string;       // aria-label på midtfeltet (fri panorering)
+  sceneViewPanDragTooltip: string;    // title på midtfeltet
+  sceneViewPanLeft: string;           // title/aria på venstre-pil
+  sceneViewPanRight: string;          // title/aria på høyre-pil
+  sceneViewPanUp: string;             // title/aria på opp-pil
+  sceneViewPanDown: string;           // title/aria på ned-pil
 
   // ── Felles ──────────────────────────────────────────────────────────────
   commonClose: string;
@@ -451,6 +471,12 @@ export const NB_TEXTS: AkseTexts = {
   modalSaveDescriptionPlaceholder: 'Beskriv prosjektet ditt',
   modalSaveSaving: 'Lagrer…',
   modalSaveSaved: 'Lagret!',
+  newProjectModalTitle: 'Vil du autolagre dette prosjektet i skyen?',
+  newProjectModalIntro: 'Gi prosjektet et navn, så lagres det på Skaperiet-kontoen din med en gang — og deretter automatisk mens du jobber.',
+  newProjectModalNameLabel: 'Navn:',
+  newProjectModalWithAutosave: 'Start med autolagring',
+  newProjectModalWithoutAutosave: 'Fortsett uten autolagring',
+  newProjectModalSaveError: 'Klarte ikke lagre prosjektet — prøv igjen, eller fortsett uten autolagring.',
   scribbleNoPathsError: 'Tegn minst én strek først',
   scribbleTitle: 'Tegn en figur',
   scribbleHintIntro: 'Tegn én eller flere streker.',
@@ -553,6 +579,17 @@ export const NB_TEXTS: AkseTexts = {
   sceneRotateCWTooltip: 'Roter med klokka rundt {axis} ({deg}°)',
   sceneRotateCW: 'Roter med klokka',
   sceneCompiling: 'Kombinerer figurer…',
+
+  sceneViewNavAria: 'Naviger i 3D-visningen',
+  sceneViewOrbitAria: 'Roter hele scenen — dra i kula, eller bruk piltastene',
+  sceneViewOrbitTooltip: 'Dra for å rotere hele scenen (piltaster: 15° per trykk)',
+  sceneViewPanAria: 'Flytt kameraet',
+  sceneViewPanDragAria: 'Flytt kameraet fritt — dra i den retningen du vil',
+  sceneViewPanDragTooltip: 'Dra for å flytte kameraet',
+  sceneViewPanLeft: 'Flytt kameraet til venstre',
+  sceneViewPanRight: 'Flytt kameraet til høyre',
+  sceneViewPanUp: 'Flytt kameraet opp',
+  sceneViewPanDown: 'Flytt kameraet ned',
   commonClose: 'Lukk',
   commonCancel: 'Avbryt',
   cloudSaveTitle: 'Lagre online',
@@ -720,6 +757,12 @@ export const EN_TEXTS: AkseTexts = {
   modalSaveDescriptionPlaceholder: 'Describe your project',
   modalSaveSaving: 'Saving…',
   modalSaveSaved: 'Saved!',
+  newProjectModalTitle: 'Do you want to autosave this project to the cloud?',
+  newProjectModalIntro: 'Give the project a name and it will be saved to your Skaperiet account right away — and then automatically while you work.',
+  newProjectModalNameLabel: 'Name:',
+  newProjectModalWithAutosave: 'Start with autosave',
+  newProjectModalWithoutAutosave: 'Continue without autosave',
+  newProjectModalSaveError: 'Could not save the project — try again, or continue without autosave.',
   scribbleNoPathsError: 'Draw at least one stroke first',
   scribbleTitle: 'Draw a shape',
   scribbleHintIntro: 'Draw one or more strokes.',
@@ -822,6 +865,17 @@ export const EN_TEXTS: AkseTexts = {
   sceneRotateCWTooltip: 'Rotate clockwise around {axis} ({deg}°)',
   sceneRotateCW: 'Rotate clockwise',
   sceneCompiling: 'Combining shapes…',
+
+  sceneViewNavAria: 'Navigate the 3D view',
+  sceneViewOrbitAria: 'Rotate the whole scene — drag the ball, or use the arrow keys',
+  sceneViewOrbitTooltip: 'Drag to rotate the whole scene (arrow keys: 15° per press)',
+  sceneViewPanAria: 'Move the camera',
+  sceneViewPanDragAria: 'Move the camera freely — drag in any direction',
+  sceneViewPanDragTooltip: 'Drag to move the camera',
+  sceneViewPanLeft: 'Move the camera left',
+  sceneViewPanRight: 'Move the camera right',
+  sceneViewPanUp: 'Move the camera up',
+  sceneViewPanDown: 'Move the camera down',
   commonClose: 'Close',
   commonCancel: 'Cancel',
   cloudSaveTitle: 'Save online',

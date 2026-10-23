@@ -158,6 +158,14 @@ identical key sets.
 - **FontAwesome 6** loaded globally (icon classes `fa-solid …`).
 - A font at `fontUrl` (default `/fonts/inter-regular.ttf`). The package bundles Inter
   Regular under `static/fonts/` as a reference.
+- **Height.** Akse fills `100dvh` by default. If the host renders it below its own
+  chrome (a site header, say), tell Akse how much room there actually is — otherwise
+  the bottom of the scene, including the view-navigation widget in the lower left
+  corner, ends up below the edge of the screen:
+
+  ```css
+  .my-akse-wrapper { --akse-height: calc(100dvh - var(--navbar-height)); }
+  ```
 
 ## Development
 

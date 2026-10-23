@@ -12,9 +12,11 @@
   import { ProjectStore, STORE_CONTEXT_KEY } from '$lib/akse/ProjectStore.svelte';
   import { CsgEngine, CSG_ENGINE_CONTEXT_KEY, buildShapeGeometry, type CompiledMesh } from '$lib/akse/csgEngine';
   import { buildGeometry, defaultsForKind, applyTransform } from '$lib/akse/shapes';
+  import { orbitAroundTarget, panInScreenPlane } from '$lib/akse/cameraNav';
   import type { Shape, ShapeKind } from '$lib/models';
   import { getAkseConfig } from '$lib/config';
   import { interpolate } from '$lib/texts';
+  import ViewControls from './ViewControls.svelte';
 
   const config = getAkseConfig();
   const store = getContext<ProjectStore>(STORE_CONTEXT_KEY);
@@ -151,10 +153,18 @@
     renderer.domElement.addEventListener('pointercancel', handlePointerUp);
     renderer.domElement.addEventListener('dblclick', handleDoubleClick);
     window.addEventListener('keydown', handleKeyDown);
+    // Scroll lytter i capture-fasen: scroll-eventer fra en host-forelder
+    // bobler ikke, men de passerer window på vei ned.
+    window.addEventListener('scroll', scheduleBottomInsetMeasure, { capture: true, passive: true });
+    window.addEventListener('resize', scheduleBottomInsetMeasure);
+    scheduleBottomInsetMeasure();
   });
 
   onDestroy(() => {
     window.removeEventListener('keydown', handleKeyDown);
+    window.removeEventListener('scroll', scheduleBottomInsetMeasure, { capture: true });
+    window.removeEventListener('resize', scheduleBottomInsetMeasure);
+    if (bottomInsetRaf !== null) cancelAnimationFrame(bottomInsetRaf);
     renderer.domElement.removeEventListener('pointermove', handlePointerMove);
     renderer.domElement.removeEventListener('pointerup', handlePointerUp);
     renderer.domElement.removeEventListener('pointercancel', handlePointerUp);
@@ -326,11 +336,20 @@
   }
 
   let viewAnimId: number | null = null;
+  let viewAnimPrevDamping = true;
+
+  /** Stopp en pågående Hjem-animasjon og gi damping tilbake sin gamle verdi. */
+  function stopViewAnimation() {
+    if (viewAnimId === null) return;
+    cancelAnimationFrame(viewAnimId);
+    viewAnimId = null;
+    controls.enableDamping = viewAnimPrevDamping;
+  }
 
   /** Animer kameraet jevnt tilbake til startvinkelen (Hjem-knapp). */
   function resetCameraView() {
     if (!camera || !controls) return;
-    if (viewAnimId !== null) cancelAnimationFrame(viewAnimId);
+    stopViewAnimation();
 
     const startPos = camera.position.clone();
     const startTarget = controls.target.clone();
@@ -340,7 +359,7 @@
     const t0 = performance.now();
 
     // Slå av damping under animasjonen så OrbitControls ikke "drar imot".
-    const prevDamping = controls.enableDamping;
+    viewAnimPrevDamping = controls.enableDamping;
     controls.enableDamping = false;
 
     const step = (now: number) => {
@@ -354,10 +373,75 @@
         viewAnimId = requestAnimationFrame(step);
       } else {
         viewAnimId = null;
-        controls.enableDamping = prevDamping;
+        controls.enableDamping = viewAnimPrevDamping;
       }
     };
     viewAnimId = requestAnimationFrame(step);
+  }
+
+  // ── Navigasjons-widgeten (ViewControls) ────────────────────────────────────
+  // Kula og styrekorset gjør det samme som høyreklikk-rotasjon og midtklikk-
+  // panorering i scenen, men med en flate å dra i. Begge flytter kameraet rundt
+  // controls.target og lar OrbitControls lese den nye posisjonen på neste
+  // update() — samme mønster som Hjem-animasjonen over.
+
+  /** Kula i widgeten: roter hele scenen rundt kameraets mål. */
+  function orbitCamera(deltaAzimuth: number, deltaPolar: number) {
+    if (!camera || !controls) return;
+    stopViewAnimation();
+    orbitAroundTarget(camera, controls, deltaAzimuth, deltaPolar);
+    controls.update();
+  }
+
+  /** Styrekorset i widgeten: flytt kameraet i skjermplanet (piksler). */
+  function panCamera(dx: number, dy: number) {
+    if (!camera || !controls) return;
+    stopViewAnimation();
+    panInScreenPlane(camera, controls, dx, dy, renderer.domElement.clientHeight);
+    controls.update();
+  }
+
+  // Widgeten er ankret til bunnen av scenen. Er scenen høyere enn det som
+  // faktisk er synlig — host som embedder Akse under sin egen toppmeny uten å
+  // sette --akse-height, eller en forelder som klipper — havner den under
+  // skjermkanten. Vi måler hvor mange piksler av bunnen som er borte og løfter
+  // widgeten tilsvarende. Er hele scenen synlig, er insettet 0 og ingenting
+  // endrer seg.
+  let sceneBottomInset = $state(0);
+  let bottomInsetRaf: number | null = null;
+
+  /**
+   * Nederste synlige y for elementet: viewporten, eller en nærmere forelder som
+   * klipper. Vi stopper før <body>/<html> — sidenivået er allerede dekket av
+   * viewport-høyden, og body-boksen kan være kortere enn skjermen uten at noe
+   * faktisk er skjult.
+   */
+  function visibleBottom(el: HTMLElement): number {
+    let bottom = window.innerHeight || document.documentElement.clientHeight;
+    for (
+      let node = el.parentElement;
+      node && node !== document.body && node !== document.documentElement;
+      node = node.parentElement
+    ) {
+      if (getComputedStyle(node).overflowY !== 'visible') {
+        bottom = Math.min(bottom, node.getBoundingClientRect().bottom);
+      }
+    }
+    return bottom;
+  }
+
+  function measureBottomInset() {
+    bottomInsetRaf = null;
+    if (!containerEl) return;
+    const rect = containerEl.getBoundingClientRect();
+    const hidden = rect.bottom - visibleBottom(containerEl);
+    // La widgeten holde seg innenfor scenen, klar av kontrollene øverst.
+    const maxInset = Math.max(0, rect.height - 240);
+    sceneBottomInset = Math.round(Math.max(0, Math.min(hidden, maxInset)));
+  }
+
+  function scheduleBottomInsetMeasure() {
+    if (bottomInsetRaf === null) bottomInsetRaf = requestAnimationFrame(measureBottomInset);
   }
 
   function setupResize() {
@@ -365,6 +449,7 @@
       const w = containerEl.clientWidth;
       const h = containerEl.clientHeight;
       if (w === 0 || h === 0) return;
+      scheduleBottomInsetMeasure();
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
@@ -1691,6 +1776,8 @@
       </div>
     {/if}
   </div>
+
+  <ViewControls onOrbit={orbitCamera} onPan={panCamera} bottomInset={sceneBottomInset} />
 
   {#if store.isCompiling}
     <div class="compiling-overlay">
