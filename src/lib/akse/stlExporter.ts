@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js';
 import type { CompiledMesh } from './csgEngine';
+import { makeManifold } from './manifold';
 
 export interface ExportValidation {
   ok: boolean;
@@ -19,13 +20,28 @@ export interface ExportResult {
 }
 
 /**
+ * Alle mesher i en kompilert gruppe. `CompiledMesh.mesh` kan være en ekte Mesh
+ * ELLER en Group (hull-ghosts og CSG-fallbacken pakker flere mesher), så vi må
+ * traversere — ellers er `.geometry` undefined.
+ */
+function collectMeshes(compiled: CompiledMesh[]): THREE.Mesh[] {
+  const ut: THREE.Mesh[] = [];
+  for (const c of compiled) {
+    c.mesh?.traverse((o) => {
+      if ((o as THREE.Mesh).isMesh) ut.push(o as THREE.Mesh);
+    });
+  }
+  return ut;
+}
+
+/**
  * Validér før eksport. Caller kan vise advarsler, og avgjøre om eksport skal fortsette.
  */
 export function validateForExport(
   compiled: CompiledMesh[],
   workplaneSize: [number, number, number],
 ): ExportValidation {
-  const meshes = compiled.filter((c) => c.mesh).map((c) => c.mesh!);
+  const meshes = collectMeshes(compiled);
   if (meshes.length === 0) {
     return { ok: false, warning: 'Prosjektet er tomt eller består bare av hull — ingenting å printe.' };
   }
@@ -72,14 +88,23 @@ export function validateForExport(
 }
 
 export function exportProjectToSTL(compiled: CompiledMesh[]): ExportResult {
-  const meshes = compiled.filter((c) => c.mesh).map((c) => c.mesh!);
+  const meshes = collectMeshes(compiled);
   if (meshes.length === 0) {
     throw new Error('Cannot export an empty project. Call validateForExport first.');
   }
 
+  // Boolske operasjoner (gruppe-union og hull-subtraksjon) etterlater T-kryss
+  // langs sømmene. Overflaten er lukket, men topologisk teller kantene som
+  // åpne, og slicere reparerer slike modeller på egen hånd før de slicer —
+  // en reparasjon som kan tette hull. Rydd opp her, i eksporten, så den
+  // interaktive visningen slipper kostnaden.
   const scene = new THREE.Scene();
+  const eksporterte: THREE.BufferGeometry[] = [];
   for (const m of meshes) {
-    scene.add(m.clone());
+    const klone = m.clone();
+    klone.geometry = makeManifold(m.geometry).geometry;
+    eksporterte.push(klone.geometry);
+    scene.add(klone);
   }
   // Three.js-scenen er Y-opp; STL/slicer-rom (og brukerens koordinatsystem) er
   // Z-opp. Roter +90° om X slik at brukerens Z-akse (høyde) blir slicerens Z-akse.
@@ -93,14 +118,16 @@ export function exportProjectToSTL(compiled: CompiledMesh[]): ExportResult {
   // bufferet er en ekte ArrayBuffer i runtime. Cast via unknown for streng TS.
   const buffer = exporter.parse(scene, { binary: true }) as unknown as ArrayBuffer;
 
+  // Tell på det som faktisk ble skrevet — T-kryss-oppryddingen over kan ha
+  // splittet trekanter.
   let triangleCount = 0;
   const overall = new THREE.Box3();
-  for (const m of meshes) {
-    const idx = m.geometry.index;
-    const pos = m.geometry.attributes.position;
+  for (const g of eksporterte) {
+    const idx = g.index;
+    const pos = g.attributes.position;
     triangleCount += (idx ? idx.count : pos.count) / 3;
-    m.geometry.computeBoundingBox();
-    overall.union(m.geometry.boundingBox!);
+    g.computeBoundingBox();
+    overall.union(g.boundingBox!);
   }
 
   // Swap Three.js (X, Y=opp, Z) → bruker-rom (X, Y, Z=opp) for utgående bounds.

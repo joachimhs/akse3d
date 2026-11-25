@@ -278,7 +278,16 @@ export class ProjectStore {
         if (s.id !== id) return s;
         // size[0]=width, size[1]=depth, size[2]=height (samme konvensjon som scribble)
         const newSize: [number, number, number] = [drawnW, drawnD, data.extrudeHeight];
-        return { ...s, sketchData: data, size: newSize };
+        // position[2] er SENTER, så en ny høyde må flytte senteret — ellers blir
+        // figuren stående og sveve (10mm → 2mm ga bunn på z=4). Vi holder bunnen
+        // der den var; står den på platen, blir den stående på platen.
+        const bunn = s.position[2] - s.size[2] / 2;
+        const newPosition: [number, number, number] = [
+          s.position[0],
+          s.position[1],
+          bunn + newSize[2] / 2,
+        ];
+        return clampToGround({ ...s, sketchData: data, size: newSize, position: newPosition });
       }),
     };
   }
