@@ -289,6 +289,13 @@ export interface AkseTexts {
   sceneRotateCW: string;              // aria-label CW-knapp
   sceneCompiling: string;             // tekst i kompilerings-overlay
 
+  // ── WebGL mangler (SceneCanvas + 3D-forhåndsvisningene) ──────────────────
+  webglUnavailableTitle: string;      // overskrift i forklaringen
+  webglUnavailableBody: string;       // hva som er galt
+  webglUnavailableHint: string;       // hva brukeren kan prøve
+  webglUnavailableReason: string;     // teknisk årsak fra nettleseren: '{reason}'
+  webglUnavailableShort: string;      // kortversjon i de små forhåndsvisningene
+
   // ── ViewControls (navigasjons-widgeten nede til venstre i scenen) ─────────
   sceneViewNavAria: string;           // aria-label på hele widgeten
   sceneViewOrbitAria: string;         // aria-label på rotasjonskula
@@ -580,6 +587,12 @@ export const NB_TEXTS: AkseTexts = {
   sceneRotateCW: 'Roter med klokka',
   sceneCompiling: 'Kombinerer figurer…',
 
+  webglUnavailableTitle: '3D-visningen kan ikke starte',
+  webglUnavailableBody: 'Nettleseren fikk ikke laget en WebGL-kontekst, og uten den kan ikke Akse tegne 3D. Dette skjer oftest når maskinvareakselerasjon er slått av, eller når grafikkdriveren er for gammel til at nettleseren stoler på den.',
+  webglUnavailableHint: 'Prøv dette: slå på «Bruk maskinvareakselerasjon når det er tilgjengelig» under Innstillinger → System i Chrome, start nettleseren på nytt, og åpne chrome://gpu for å se hva nettleseren sier om WebGL.',
+  webglUnavailableReason: 'Teknisk årsak: {reason}',
+  webglUnavailableShort: '3D-forhåndsvisning er ikke tilgjengelig i denne nettleseren',
+
   sceneViewNavAria: 'Naviger i 3D-visningen',
   sceneViewOrbitAria: 'Roter hele scenen — dra i kula, eller bruk piltastene',
   sceneViewOrbitTooltip: 'Dra for å rotere hele scenen (piltaster: 15° per trykk)',
@@ -865,6 +878,12 @@ export const EN_TEXTS: AkseTexts = {
   sceneRotateCWTooltip: 'Rotate clockwise around {axis} ({deg}°)',
   sceneRotateCW: 'Rotate clockwise',
   sceneCompiling: 'Combining shapes…',
+
+  webglUnavailableTitle: 'The 3D view cannot start',
+  webglUnavailableBody: 'The browser could not create a WebGL context, and without one Akse cannot draw in 3D. This usually means hardware acceleration is turned off, or the graphics driver is too old for the browser to trust it.',
+  webglUnavailableHint: 'Try this: turn on “Use hardware acceleration when available” under Settings → System in Chrome, restart the browser, and open chrome://gpu to see what the browser says about WebGL.',
+  webglUnavailableReason: 'Technical reason: {reason}',
+  webglUnavailableShort: 'The 3D preview is not available in this browser',
 
   sceneViewNavAria: 'Navigate the 3D view',
   sceneViewOrbitAria: 'Rotate the whole scene — drag the ball, or use the arrow keys',

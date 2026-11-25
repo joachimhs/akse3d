@@ -167,6 +167,24 @@ identical key sets.
   .my-akse-wrapper { --akse-height: calc(100dvh - var(--navbar-height)); }
   ```
 
+## Browser support
+
+Akse needs WebGL. It works on **WebGL 1** as well as WebGL 2, which is what keeps
+it usable on older machines — notably **Chrome 116 on macOS 10.13/10.14**, the last
+Chrome release for those systems, where WebGL 2 is often unavailable.
+
+That is why `three` is pinned to the **0.162.x** series: three.js removed WebGL 1
+support in r163, and from r163 onwards `WebGLRenderer` only asks for a `webgl2`
+context and fails with *“THREE.WebGLRenderer: A WebGL context could not be
+created”* on such a machine. Do not bump `three` past 0.162 without dropping that
+audience — the peer range `^0.162.0` is deliberate, and the host app must resolve
+to the same version (see `resolve.dedupe` in the host's vite config).
+
+All renderers are created through `createRenderer()` in `src/lib/akse/webgl.ts`,
+which retries without antialiasing, caps the pixel ratio at 2 on WebGL 1 machines,
+and returns `null` instead of throwing when there is no WebGL at all — the UI then
+explains the problem and shows the browser's own reason rather than a blank canvas.
+
 ## Development
 
 ```bash

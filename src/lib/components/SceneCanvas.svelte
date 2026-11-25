@@ -13,6 +13,7 @@
   import { CsgEngine, CSG_ENGINE_CONTEXT_KEY, buildShapeGeometry, type CompiledMesh } from '$lib/akse/csgEngine';
   import { buildGeometry, defaultsForKind, applyTransform } from '$lib/akse/shapes';
   import { orbitAroundTarget, panInScreenPlane } from '$lib/akse/cameraNav';
+  import { createRenderer, webglFailureReason } from '$lib/akse/webgl';
   import type { Shape, ShapeKind } from '$lib/models';
   import { getAkseConfig } from '$lib/config';
   import { interpolate } from '$lib/texts';
@@ -34,6 +35,9 @@
 
   let containerEl: HTMLDivElement;
   let renderer: THREE.WebGLRenderer;
+  // Satt når maskinen ikke kan gi oss WebGL i det hele tatt: da bygges ingen
+  // scene, og brukeren får en forklaring i stedet for en tom flate.
+  let webglUnavailable = $state(false);
   let scene: THREE.Scene;
   let camera: THREE.PerspectiveCamera;
   let controls: OrbitControls;
@@ -141,7 +145,12 @@
   const showBoxSelect = $derived(isBoxSelecting);
 
   onMount(() => {
-    setupScene();
+    if (!setupScene()) {
+      // Ingen WebGL-kontekst. setupScene() rakk ikke å sette scene/shapeRoot, så
+      // alle $effect-ene under faller gjennom sine egne null-sjekker.
+      webglUnavailable = true;
+      return;
+    }
     startRenderLoop();
     setupResize();
 
@@ -165,10 +174,10 @@
     window.removeEventListener('scroll', scheduleBottomInsetMeasure, { capture: true });
     window.removeEventListener('resize', scheduleBottomInsetMeasure);
     if (bottomInsetRaf !== null) cancelAnimationFrame(bottomInsetRaf);
-    renderer.domElement.removeEventListener('pointermove', handlePointerMove);
-    renderer.domElement.removeEventListener('pointerup', handlePointerUp);
-    renderer.domElement.removeEventListener('pointercancel', handlePointerUp);
-    renderer.domElement.removeEventListener('dblclick', handleDoubleClick);
+    renderer?.domElement.removeEventListener('pointermove', handlePointerMove);
+    renderer?.domElement.removeEventListener('pointerup', handlePointerUp);
+    renderer?.domElement.removeEventListener('pointercancel', handlePointerUp);
+    renderer?.domElement.removeEventListener('dblclick', handleDoubleClick);
     if (previewMesh) {
       previewMesh.geometry.dispose();
       (previewMesh.material as THREE.Material).dispose();
@@ -187,11 +196,18 @@
     renderer?.dispose();
   });
 
-  function setupScene() {
+  /** Bygger scenen. Returnerer false hvis nettleseren ikke gir oss WebGL. */
+  function setupScene(): boolean {
     // Bruk minimum 1 for å unngå NaN aspect hvis container ikke er målt ennå.
     // ResizeObserver vil korrigere på første fire.
     const w = Math.max(containerEl.clientWidth, 1);
     const h = Math.max(containerEl.clientHeight, 1);
+
+    // Renderer først: uten kontekst skal ingenting annet bygges, slik at
+    // scene/shapeRoot forblir udefinerte og resten av komponenten holder seg i ro.
+    const created = createRenderer({ antialias: true });
+    if (!created) return false;
+    renderer = created;
 
     scene = new THREE.Scene();
     scene.background = new THREE.Color(SCENE_BG[store.sceneTheme]);
@@ -202,8 +218,6 @@
     camera.position.set(...HOME_CAMERA_POS);
     camera.lookAt(...HOME_CAMERA_TARGET);
 
-    renderer = new THREE.WebGLRenderer({ antialias: true });
-    renderer.setPixelRatio(window.devicePixelRatio);
     renderer.setSize(w, h);
     renderer.shadowMap.enabled = false;
     containerEl.appendChild(renderer.domElement);
@@ -257,6 +271,8 @@
     });
     transformControls.addEventListener('objectChange', onGizmoChange);
     scene.add(transformControls as any);  // TransformControls extends Object3D in newer three
+
+    return true;
   }
 
   function addWorkplane(scene: THREE.Scene, size: [number, number, number]) {
@@ -1654,6 +1670,21 @@
 <div class="scene-wrapper" class:place-mode={store.pendingShapeKind}>
   <div bind:this={containerEl} class="scene-container"></div>
 
+  {#if webglUnavailable}
+    <div class="webgl-missing" role="alert">
+      <div class="webgl-card">
+        <h2>{config.texts.webglUnavailableTitle}</h2>
+        <p>{config.texts.webglUnavailableBody}</p>
+        <p class="hint">{config.texts.webglUnavailableHint}</p>
+        {#if webglFailureReason()}
+          <p class="reason">
+            {interpolate(config.texts.webglUnavailableReason, { reason: webglFailureReason()! })}
+          </p>
+        {/if}
+      </div>
+    </div>
+  {/if}
+
   {#if store.pendingShapeKind}
     <div class="place-hint">
       Klikk på arbeidsflaten for å plassere figuren — eller trykk Esc for å avbryte
@@ -1980,6 +2011,43 @@
   }
   .scene-wrapper.place-mode .scene-container {
     cursor: crosshair;
+  }
+  /* Forklaring når nettleseren ikke gir oss WebGL — dekker hele scenen, siden
+     det ikke finnes noe å navigere i bak den. */
+  .webgl-missing {
+    position: absolute;
+    inset: 0;
+    z-index: 8;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    background: var(--card-bg, #ffffff);
+  }
+  .webgl-card {
+    max-width: 480px;
+    text-align: left;
+    color: var(--text-primary, #1f2937);
+    font-size: 14px;
+    line-height: 1.55;
+  }
+  .webgl-card h2 {
+    margin: 0 0 10px;
+    font-size: 17px;
+    font-weight: 600;
+  }
+  .webgl-card p {
+    margin: 0 0 10px;
+  }
+  .webgl-card .hint,
+  .webgl-card .reason {
+    color: var(--text-secondary, #6b7280);
+    font-size: 13px;
+  }
+  .webgl-card .reason {
+    margin-bottom: 0;
+    font-family: var(--akse-font-mono, ui-monospace, monospace);
+    overflow-wrap: anywhere;
   }
   .place-hint {
     position: absolute;

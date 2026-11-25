@@ -6,6 +6,7 @@
   import type { SketchStore } from '$lib/akse/plantegning/SketchStore.svelte';
   import type { SketchData } from '$lib/akse/plantegning/sketchTypes';
   import { extrudeSketch } from '$lib/akse/plantegning/sketchExtrude';
+  import { createRenderer } from '$lib/akse/webgl';
   import { getAkseConfig } from '$lib/config';
 
   const config = getAkseConfig();
@@ -26,11 +27,22 @@
 
   let mesh: THREE.Mesh | null = null;
   let rebuildTimer: ReturnType<typeof setTimeout> | null = null;
-  let status = $state<'empty' | 'ok' | 'error'>('empty');
+  let status = $state<'empty' | 'ok' | 'error' | 'no-webgl'>('empty');
 
   onMount(() => {
     const w = Math.max(containerEl.clientWidth, 1);
     const h = Math.max(containerEl.clientHeight, 1);
+
+    // Uten WebGL er det ingenting å forhåndsvise — vis en setning i stedet for
+    // å la konstruktøren kaste.
+    const created = createRenderer({ antialias: true });
+    if (!created) {
+      status = 'no-webgl';
+      return;
+    }
+    renderer = created;
+    renderer.setSize(w, h);
+    containerEl.appendChild(renderer.domElement);
 
     scene = new THREE.Scene();
     scene.background = new THREE.Color(0x2a2a2a);
@@ -38,11 +50,6 @@
     camera = new THREE.PerspectiveCamera(45, w / h, 1, 5000);
     camera.position.set(120, 100, 120);
     camera.lookAt(0, 0, 0);
-
-    renderer = new THREE.WebGLRenderer({ antialias: true });
-    renderer.setPixelRatio(window.devicePixelRatio);
-    renderer.setSize(w, h);
-    containerEl.appendChild(renderer.domElement);
 
     scene.add(new THREE.AmbientLight(0xffffff, 0.6));
     const dir = new THREE.DirectionalLight(0xffffff, 0.8);
@@ -146,6 +153,8 @@
   <div class="canvas-host" bind:this={containerEl}></div>
   {#if status === 'empty'}
     <div class="overlay">{config.texts.plantegning3DEmpty}</div>
+  {:else if status === 'no-webgl'}
+    <div class="overlay">{config.texts.webglUnavailableShort}</div>
   {:else if status === 'error'}
     <div class="overlay note">{config.texts.plantegning3DError}</div>
   {/if}
