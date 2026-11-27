@@ -271,6 +271,14 @@
       </div>
     {/if}
 
+    {#if single.kind === 'scribble'}
+      <div class="prop-section">
+        <button type="button" class="edit-sketch-btn" onclick={() => store.requestEditScribble(single.id)}>
+          <i class="fa-solid fa-pencil" aria-hidden="true"></i> {config.texts.transformEditScribble}
+        </button>
+      </div>
+    {/if}
+
     <div class="prop-section">
       <h4 class="property-label">{config.texts.transformPositionLabel}</h4>
       <div class="vec3">

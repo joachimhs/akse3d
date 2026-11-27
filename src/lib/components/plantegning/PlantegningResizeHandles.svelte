@@ -4,6 +4,7 @@
   import type { SketchStore } from '$lib/akse/plantegning/SketchStore.svelte';
   import type { SketchFigure } from '$lib/akse/plantegning/sketchTypes';
   import { polygonize } from '$lib/akse/plantegning/polygonize';
+  import { labelScaleFor } from '$lib/akse/plantegning/labelScale';
 
   const store = getContext<SketchStore>('sketchStore');
 
@@ -62,6 +63,11 @@
   const HANDLE_SIZE = 2.4;     // synlig firkant (mm i viewBox)
   const HIT_SIZE = 5;          // usynlig treff-flate, romsligere for touch
   const MIN_DIM_MM = 1;
+
+  // Håndtakene er satt i mm og blir for små å treffe på en liten skjerm —
+  // samme løft som mål-etikettene.
+  const pxPerMm = getContext<() => number>('pxPerMm');
+  let hs = $derived(labelScaleFor(HANDLE_SIZE, pxPerMm?.() ?? 0));
 
   let gEl: SVGGElement;
 
@@ -190,14 +196,14 @@
     {#each handles as h (h.dir)}
       <g>
         <rect
-          x={h.x - HANDLE_SIZE / 2} y={h.y - HANDLE_SIZE / 2}
-          width={HANDLE_SIZE} height={HANDLE_SIZE}
-          fill="white" stroke="#f97316" stroke-width="0.3" rx="0.4"
+          x={h.x - (HANDLE_SIZE * hs) / 2} y={h.y - (HANDLE_SIZE * hs) / 2}
+          width={HANDLE_SIZE * hs} height={HANDLE_SIZE * hs}
+          fill="white" stroke="#f97316" stroke-width={0.3 * hs} rx={0.4 * hs}
           pointer-events="none"
         />
         <rect
-          x={h.x - HIT_SIZE / 2} y={h.y - HIT_SIZE / 2}
-          width={HIT_SIZE} height={HIT_SIZE}
+          x={h.x - (HIT_SIZE * hs) / 2} y={h.y - (HIT_SIZE * hs) / 2}
+          width={HIT_SIZE * hs} height={HIT_SIZE * hs}
           fill="transparent"
           onpointerdown={(e) => startResize(e, h.dir)}
           onpointermove={moveResize}

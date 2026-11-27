@@ -77,6 +77,12 @@
       store.deleteFigures([...store.selectedIds]);
       return;
     }
+    if ((e.ctrlKey || e.metaKey) && e.key === 'a') {
+      e.preventDefault();
+      store.activeTool = 'select';
+      store.selectAll();
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && e.key === 'd') {
       e.preventDefault();
       const newIds = store.duplicateFigures([...store.selectedIds]);
@@ -241,5 +247,16 @@
       grid-template-columns: 1fr;
       grid-template-rows: auto 1fr auto;
     }
+  }
+  /* Lav skjermhøyde: bruk mer av vinduet og stram inn topp/bunn, så det blir
+     mer igjen til egenskapspanelet. */
+  @media (max-height: 900px) {
+    .modal { height: 95vh; }
+    .header { padding: 9px 16px; }
+    .header h2 { font-size: 15px; }
+    .body { gap: 8px; padding: 8px; }
+    .right-col { gap: 8px; }
+    .footer { padding: 8px 16px; }
+    .footer button { padding: 7px 14px; }
   }
 </style>

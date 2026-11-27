@@ -8,6 +8,7 @@ import { defaultsForKind } from './shapes';
 import type { SketchData } from './plantegning/sketchTypes';
 import { DEFAULT_EXTRUDE_HEIGHT_MM } from './plantegning/sketchTypes';
 import { computeSketchBbox } from './plantegning/sketchExtrude';
+import { normalizeScribbleStroke } from './scribbleGeometry';
 import { generateUuidIsh } from '$lib/util/uuid';
 import type { AkseStoragePort } from '$lib/config';
 
@@ -36,6 +37,10 @@ export class ProjectStore {
   // og åpner PlantegningEditor med shape.sketchData.
   editingSketchId = $state<string | null>(null);
 
+  // Samme mekanikk for tegninger: ShapeLibrary åpner ScribbleEditor med
+  // figurens egne streker.
+  editingScribbleId = $state<string | null>(null);
+
   // Live speil av skissen som er åpen i Plantegning-editoren (null når lukket).
   // Settes av PlantegningEditor; brukes av guide-validatorene så steg kan få
   // grønn hake mens brukeren fortsatt tegner. Ikke en del av prosjekt-state.
@@ -45,6 +50,10 @@ export class ProjectStore {
   // ShapeLibrary; guideboblen flytter seg til venstre side så den ikke
   // dekker modalens «Lag 3D-modell»-knapp nede til høyre.
   editorModalOpen = $state(false);
+
+  // Hurtigtast-panelet. Åpnes fra knappen i scenen og av ?-tasten; ligger her
+  // fordi knappen står i SceneCanvas mens modalen rendres av Akse.svelte.
+  shortcutsOpen = $state(false);
 
   // Persistens-porten host injiserer. ProjectStore kjenner ingen konkret backend.
   private storage?: AkseStoragePort;
@@ -59,6 +68,14 @@ export class ProjectStore {
     const shape = this.project.shapes.find(s => s.id === id);
     if (!shape || shape.kind !== 'sketch') return;
     this.editingSketchId = id;
+  }
+
+  /** Be ShapeLibrary åpne ScribbleEditor for en eksisterende tegning. */
+  requestEditScribble(id: string): void {
+    if (this.readOnly) return;
+    const shape = this.project.shapes.find(s => s.id === id);
+    if (!shape || shape.kind !== 'scribble') return;
+    this.editingScribbleId = id;
   }
 
   // Fargerotasjon for nye shapes. Bevisst IKKE $state: aldri lest fra UI,
@@ -148,24 +165,12 @@ export class ProjectStore {
    * Spesialisert variant av addShape for 'scribble' — krever et punktarray.
    * Punktene er flat [x0,y0,x1,y1,...] i mm sentrert om origo.
    */
-  addScribbleShape(paths: number[][], fill = false): Shape {
+  addScribbleShape(paths: number[][], fill = false, strokeMm?: number): Shape {
     if (this.readOnly) throw new Error('read-only');
     this.snapshot();
 
-    // Beregn bbox av tegnede punkter (i mm) for å sette initial size som matcher
-    // brukerens faktiske tegning. Plus litt buffer for strek-tykkelsen.
-    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-    for (const path of paths) {
-      for (let i = 0; i < path.length; i += 2) {
-        if (path[i] < minX) minX = path[i];
-        if (path[i] > maxX) maxX = path[i];
-        if (path[i + 1] < minY) minY = path[i + 1];
-        if (path[i + 1] > maxY) maxY = path[i + 1];
-      }
-    }
-    const STROKE_BUFFER = 4;  // ~1.5× strek-tykkelse for å fange inn ribbon-overflødigheter
-    const drawnW = Math.max(10, Math.ceil(maxX - minX) + STROKE_BUFFER);
-    const drawnD = Math.max(10, Math.ceil(maxY - minY) + STROKE_BUFFER);
+    const stroke = normalizeScribbleStroke(strokeMm);
+    const { width: drawnW, depth: drawnD } = scribbleFootprint(paths, stroke, fill);
     const defaults = defaultsForKind('scribble');
     const size: [number, number, number] = [drawnW, drawnD, defaults.size[2]];
     const position: [number, number, number] = [0, 0, defaults.size[2] / 2];
@@ -181,6 +186,9 @@ export class ProjectStore {
       groupId: null,
       paths,
       scribbleFill: fill,
+      // Må lagres her også, ikke bare i updateScribbleShape: uten den falt en
+      // nytegnet strek tilbake til standardtykkelsen med én gang den ble bygget.
+      scribbleStroke: stroke,
     };
     this.nextColorIndex++;
     this.project = {
@@ -223,6 +231,31 @@ export class ProjectStore {
     };
     this.selectedIds = new Set([shape.id]);
     return shape;
+  }
+
+  /**
+   * Oppdater strekene på en eksisterende tegning. Bredde og dybde regnes på
+   * nytt fra den nye tegningen (samme regel som addScribbleShape), mens høyden
+   * og posisjonen beholdes — brukeren kan ha justert dem i egenskapspanelet.
+   */
+  updateScribbleShape(id: string, paths: number[][], fill: boolean, strokeMm?: number): void {
+    if (this.readOnly) return;
+    this.snapshot();
+    const stroke = normalizeScribbleStroke(strokeMm);
+    const { width, depth } = scribbleFootprint(paths, stroke, fill);
+    this.project = {
+      ...this.project,
+      shapes: this.project.shapes.map((s) => {
+        if (s.id !== id) return s;
+        return {
+          ...s,
+          paths: paths.map((p) => [...p]),
+          scribbleFill: fill,
+          scribbleStroke: stroke,
+          size: [width, depth, s.size[2]] as [number, number, number],
+        };
+      }),
+    };
   }
 
   /**
@@ -818,6 +851,47 @@ function computeDistributedPositions(
     moves.set(s.id, newPos);
   }
   return moves;
+}
+
+/**
+ * Bredde og dybde en tegning skal få, ut fra strekenes bbox i mm.
+ * Bufferet er én strekbredde: offset-polygonet strekker seg en halv strekbredde
+ * ut til hver side. Geometrien skaleres til `size`, så et buffer som ikke følger
+ * tykkelsen forvrenger streken — det gamle faste tallet (4 mm) gjorde en 0,4 mm
+ * strek 3,5× for tykk.
+ */
+/**
+ * Målene en tegning skal få.
+ *
+ * Geometrien skaleres inn i disse målene, så de må stemme med det tegningen
+ * faktisk fyller: en strek brer seg en halv strektykkelse til hver side, mens
+ * en fylt flate slutter der banen går. Gir man en fylt figur strek-påslag
+ * likevel, blir den strukket noen prosent — merkbart først når målene betyr
+ * noe, som for en importert SVG i millimeter.
+ */
+function scribbleFootprint(
+  paths: number[][],
+  stroke: number,
+  fill = false,
+): { width: number; depth: number } {
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const path of paths) {
+    for (let i = 0; i < path.length; i += 2) {
+      if (path[i] < minX) minX = path[i];
+      if (path[i] > maxX) maxX = path[i];
+      if (path[i + 1] < minY) minY = path[i + 1];
+      if (path[i + 1] > maxY) maxY = path[i + 1];
+    }
+  }
+  if (!Number.isFinite(minX)) return { width: 10, depth: 10 };
+  const påslag = fill ? 0 : stroke;
+  // To desimaler: nøyaktig nok til at 50 mm inn blir 50 mm ut, kort nok til at
+  // tallet er til å lese i egenskapspanelet.
+  const rund = (v: number) => Math.round(v * 100) / 100;
+  return {
+    width: Math.max(10, rund(maxX - minX + påslag)),
+    depth: Math.max(10, rund(maxY - minY + påslag)),
+  };
 }
 
 /**

@@ -1,6 +1,6 @@
 <!-- Copyright (C) 2026 Skaperiet (Joachim Haagen Skeie) — SPDX-License-Identifier: AGPL-3.0-only -->
 <script lang="ts">
-  import { getContext } from 'svelte';
+  import { getContext, setContext } from 'svelte';
   import type { SketchStore } from '$lib/akse/plantegning/SketchStore.svelte';
   import type { SketchFigure, SketchFigureKind } from '$lib/akse/plantegning/sketchTypes';
   import { polygonize } from '$lib/akse/plantegning/polygonize';
@@ -8,6 +8,7 @@
   import { computeSnap, type SnapGuide } from '$lib/akse/plantegning/snapping';
   import PlantegningSelectionDimensions from './PlantegningSelectionDimensions.svelte';
   import PlantegningResizeHandles from './PlantegningResizeHandles.svelte';
+  import PlantegningMultiResizeHandles from './PlantegningMultiResizeHandles.svelte';
   import PlantegningGroupGuides from './PlantegningGroupGuides.svelte';
 
   const store = getContext<SketchStore>('sketchStore');
@@ -19,6 +20,26 @@
   const HALF = VB / 2;
 
   let svgEl: SVGSVGElement;
+
+  // Hvor mange piksler én mm faktisk blir. Etikettene er satt i mm (samme enhet
+  // som viewBox) og krymper derfor med lerretet; de leser denne for å løfte seg
+  // til en lesbar størrelse på små skjermer. Se labelScale.ts.
+  let pxPerMm = $state(0);
+  setContext('pxPerMm', () => pxPerMm);
+
+  $effect(() => {
+    if (!svgEl) return;
+    const mål = () => {
+      // preserveAspectRatio="xMidYMid meet" på en kvadratisk viewBox: den minste
+      // siden bestemmer skalaen.
+      const r = svgEl.getBoundingClientRect();
+      pxPerMm = Math.min(r.width, r.height) / VB;
+    };
+    mål();
+    const ro = new ResizeObserver(mål);
+    ro.observe(svgEl);
+    return () => ro.disconnect();
+  });
 
   // --- Drag state ---
   let dragState = $state<{
@@ -383,6 +404,9 @@
 
     <!-- Resize-håndtak på valgt figur (hjørner + kantmidtpunkter) -->
     <PlantegningResizeHandles />
+
+    <!-- Hjørnehåndtak rundt hele utvalget når flere figurer er valgt -->
+    <PlantegningMultiResizeHandles />
 
     <!-- Gruppe-guider mellom kantene av figurer i samme gruppe -->
     <PlantegningGroupGuides />

@@ -4,46 +4,65 @@
   import type { SketchStore } from '$lib/akse/plantegning/SketchStore.svelte';
   import type { SketchFigure } from '$lib/akse/plantegning/sketchTypes';
   import { polygonize } from '$lib/akse/plantegning/polygonize';
+  import { labelScaleFor } from '$lib/akse/plantegning/labelScale';
+  import { minScaleFactor } from '$lib/akse/plantegning/scaleFigures';
   import { getAkseConfig } from '$lib/config';
 
   const config = getAkseConfig();
 
   const store = getContext<SketchStore>('sketchStore');
 
-  // Aktiver kun ved nøyaktig ett valgt figur
-  let single = $derived.by<SketchFigure | null>(() => {
-    if (store.selectedIds.size !== 1) return null;
-    const id = [...store.selectedIds][0];
-    return store.figures.find(f => f.id === id) ?? null;
-  });
+  // Etiketten er tegnet for 2,8 mm skrift. På et lite lerret blir det for smått,
+  // og da løftes hele pillen med samme faktor. 1 når det er plass nok.
+  const pxPerMm = getContext<() => number>('pxPerMm');
+  let ls = $derived(labelScaleFor(2.8, pxPerMm?.() ?? 0));
 
-  // Bbox av valgt figur i mm
+  // Etikettens «pille» i mm, skalert.
+  let padX = $derived(11 * ls);
+  let padY = $derived(2.6 * ls);
+
+  let selected = $derived.by<SketchFigure[]>(() =>
+    store.figures.filter(f => store.selectedIds.has(f.id)),
+  );
+
+  // Én figur: etiketten endrer figurens eget mål.
+  let single = $derived(selected.length === 1 ? selected[0] : null);
+  // Flere figurer: etiketten viser totalen for utvalget, og endrer den ved å
+  // skalere alt uniformt — samme regnestykke som hjørnehåndtakene.
+  let isMulti = $derived(selected.length >= 2);
+
+  // Bbox i mm: figurens egen, eller utvalgets samlede
   let bbox = $derived.by(() => {
-    if (!single) return null;
-    const ring = polygonize(single).ring;
+    const figs = isMulti ? selected : single ? [single] : [];
+    if (figs.length === 0) return null;
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-    for (const [x, y] of ring) {
-      if (x < minX) minX = x;
-      if (x > maxX) maxX = x;
-      if (y < minY) minY = y;
-      if (y > maxY) maxY = y;
+    for (const fig of figs) {
+      for (const [x, y] of polygonize(fig).ring) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
     }
+    if (!Number.isFinite(minX)) return null;
     return { minX, maxX, minY, maxY, w: maxX - minX, h: maxY - minY };
   });
 
   let editing = $state<'w' | 'h' | null>(null);
   let editValue = $state<number>(0);
   let isGrouped = $derived(!!single?.groupId);
+  // Etikettene vises for én ugruppert figur, eller for et utvalg på to eller fler.
+  let visible = $derived(!!bbox && (isMulti || (!!single && !isGrouped)));
 
   function startEdit(axis: 'w' | 'h') {
-    if (!bbox || isGrouped) return;
+    if (!visible) return;
     editing = axis;
-    const v = axis === 'w' ? bbox.w : bbox.h;
+    const v = axis === 'w' ? bbox!.w : bbox!.h;
     editValue = Math.round(v * 10) / 10;
   }
 
   function commitEdit() {
-    if (editing === null || !single || !bbox) {
+    if (editing === null || !bbox) {
       editing = null;
       return;
     }
@@ -52,7 +71,20 @@
       editing = null;
       return;
     }
-    applyDimension(single, editing, newVal, bbox);
+    if (isMulti) {
+      // Aspektet bevares: den andre aksen følger med. Utvalget skaleres om sitt
+      // eget sentrum, så det blir stående der det står.
+      const nå = editing === 'w' ? bbox.w : bbox.h;
+      if (nå > 0) {
+        const faktor = Math.max(newVal / nå, minScaleFactor(selected));
+        store.scaleSelected(faktor, {
+          x: (bbox.minX + bbox.maxX) / 2,
+          y: (bbox.minY + bbox.maxY) / 2,
+        });
+      }
+    } else if (single) {
+      applyDimension(single, editing, newVal, bbox);
+    }
     editing = null;
   }
 
@@ -129,7 +161,7 @@
   }
 </script>
 
-{#if single && bbox && !isGrouped}
+{#if visible && bbox}
   {@const cx = (bbox.minX + bbox.maxX) / 2}
   {@const cy = (bbox.minY + bbox.maxY) / 2}
   {@const labelOffset = 6}
@@ -144,10 +176,10 @@
           stroke="#6b7280" stroke-width="0.15" />
     <line x1={bbox.maxX} y1={bbox.minY - labelOffset - 1} x2={bbox.maxX} y2={bbox.minY - labelOffset + 1}
           stroke="#6b7280" stroke-width="0.15" />
-    <g transform="translate({cx}, {bbox.minY - labelOffset - 3}) scale(1, -1)">
+    <g transform="translate({cx}, {bbox.minY - labelOffset - padY - 0.4}) scale(1, -1)">
       {#if editing === 'w'}
-        <foreignObject x="-11" y="-2.6" width="22" height="5.2">
-          <div xmlns="http://www.w3.org/1999/xhtml" class="dim-edit-wrap">
+        <foreignObject x={-padX} y={-padY} width={padX * 2} height={padY * 2}>
+          <div xmlns="http://www.w3.org/1999/xhtml" class="dim-edit-wrap" style="font-size: {3 * ls}px">
             <input class="dim-edit-input" type="number" step="0.1" min="0.1" bind:value={editValue}
                    use:focusSelect
                    onpointerdown={stop} onclick={stop}
@@ -156,12 +188,12 @@
           </div>
         </foreignObject>
       {:else}
-        <rect x="-11" y="-2.6" width="22" height="5.2" fill="#3b82f6" stroke="#1d4ed8" stroke-width="0.1" rx="0.8" />
+        <rect x={-padX} y={-padY} width={padX * 2} height={padY * 2} fill="#3b82f6" stroke="#1d4ed8" stroke-width={0.1 * ls} rx={0.8 * ls} />
         <text x="0" y="0" text-anchor="middle" dominant-baseline="middle"
-              font-size="2.8" font-family="sans-serif" fill="white" font-weight="600"
+              font-size={2.8 * ls} font-family="sans-serif" fill="white" font-weight="600"
               onpointerdown={stop}
               onclick={(e) => { e.stopPropagation(); startEdit('w'); }}
-              style="cursor: {isGrouped ? 'default' : 'pointer'};">
+              style="cursor: pointer;">
           {config.texts.plantegningDimWidth} {bbox.w.toFixed(1)} mm
         </text>
       {/if}
@@ -179,10 +211,10 @@
           stroke="#6b7280" stroke-width="0.15" />
     <line x1={bbox.maxX + labelOffset - 1} y1={bbox.maxY} x2={bbox.maxX + labelOffset + 1} y2={bbox.maxY}
           stroke="#6b7280" stroke-width="0.15" />
-    <g transform="translate({bbox.maxX + labelOffset + 3}, {cy}) scale(1, -1)">
+    <g transform="translate({bbox.maxX + labelOffset + padX - 8}, {cy}) scale(1, -1)">
       {#if editing === 'h'}
-        <foreignObject x="-11" y="-2.6" width="22" height="5.2">
-          <div xmlns="http://www.w3.org/1999/xhtml" class="dim-edit-wrap">
+        <foreignObject x={-padX} y={-padY} width={padX * 2} height={padY * 2}>
+          <div xmlns="http://www.w3.org/1999/xhtml" class="dim-edit-wrap" style="font-size: {3 * ls}px">
             <input class="dim-edit-input" type="number" step="0.1" min="0.1" bind:value={editValue}
                    use:focusSelect
                    onpointerdown={stop} onclick={stop}
@@ -191,12 +223,12 @@
           </div>
         </foreignObject>
       {:else}
-        <rect x="-11" y="-2.6" width="22" height="5.2" fill="#3b82f6" stroke="#1d4ed8" stroke-width="0.1" rx="0.8" />
+        <rect x={-padX} y={-padY} width={padX * 2} height={padY * 2} fill="#3b82f6" stroke="#1d4ed8" stroke-width={0.1 * ls} rx={0.8 * ls} />
         <text x="0" y="0" text-anchor="middle" dominant-baseline="middle"
-              font-size="2.8" font-family="sans-serif" fill="white" font-weight="600"
+              font-size={2.8 * ls} font-family="sans-serif" fill="white" font-weight="600"
               onpointerdown={stop}
               onclick={(e) => { e.stopPropagation(); startEdit('h'); }}
-              style="cursor: {isGrouped ? 'default' : 'pointer'};">
+              style="cursor: pointer;">
           {config.texts.plantegningDimHeight} {bbox.h.toFixed(1)} mm
         </text>
       {/if}
@@ -210,7 +242,7 @@
   }
   :global(.dim-edit-input) {
     width: 100%; height: 100%;
-    font-size: 3px; line-height: 1;
+    font-size: inherit; line-height: 1;
     padding: 0; margin: 0;
     border: 0.15px solid #3b82f6; border-radius: 0.8px;
     box-sizing: border-box;

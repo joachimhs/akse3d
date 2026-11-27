@@ -74,6 +74,7 @@ export interface AkseTexts {
   transformPropertiesHeader: string;
   transformText: string;
   transformEditSketch: string;
+  transformEditScribble: string;
   transformPositionLabel: string;
   transformDecreaseAxis: string;     // '{axis}'
   transformIncreaseAxis: string;     // '{axis}'
@@ -192,6 +193,9 @@ export interface AkseTexts {
   scribbleUndoTooltip: string;
   scribbleRedoTooltip: string;
   scribbleFillToggle: string;
+  scribbleStrokeLabel: string;        // etikett over tykkelse-feltet
+  scribbleStrokeTooltip: string;      // title på tykkelse-feltet
+  scribbleStrokeFillDisabled: string; // tooltip når fyllmodus gjør tykkelsen irrelevant
   scribblePreview3D: string;
   scribblePreviewEmpty: string;
   scribbleClear: string;
@@ -308,6 +312,85 @@ export interface AkseTexts {
   sceneViewPanUp: string;             // title/aria på opp-pil
   sceneViewPanDown: string;           // title/aria på ned-pil
 
+  // ── Hurtigtast-panel (AkseShortcutsModal) ────────────────────────────────
+  shortcutsTitle: string;             // tittel i modalen + tooltip på knappen
+  shortcutsOpenHint: string;          // tooltip: nevner ?-tasten
+  shortcutsSectionTools: string;
+  shortcutsSectionShape: string;
+  shortcutsSectionEdit: string;
+  shortcutsSectionMouse: string;
+  shortcutsSectionBlueprint: string;
+  shortcutsGizmoMove: string;         // T
+  shortcutsGizmoRotate: string;       // R
+  shortcutsSelectAll: string;
+  shortcutsGroup: string;
+  shortcutsUngroup: string;
+  shortcutsDelete: string;
+  shortcutsNudge: string;             // piltaster i arbeidsplanet
+  shortcutsNudgeZ: string;            // shift + opp/ned
+  shortcutsCancelPlacement: string;   // Esc
+  shortcutsSelectDrag: string;        // venstre museknapp
+  shortcutsRubberBand: string;
+  shortcutsAddToSelection: string;    // shift+klikk
+  shortcutsOpenEditor: string;        // dobbeltklikk
+  shortcutsOrbit: string;             // høyre-dra
+  shortcutsPan: string;               // midt-dra
+  shortcutsZoom: string;              // scroll
+  shortcutsNudgeBlueprint: string;    // piltaster i plantegning
+  shortcutsKeyArrows: string;         // «Piltaster» som tast-brikke
+  shortcutsKeyShiftArrows: string;
+  shortcutsKeyLeftDrag: string;
+  shortcutsKeyRightDrag: string;
+  shortcutsKeyMiddleDrag: string;
+  shortcutsKeyScroll: string;
+  shortcutsKeyDoubleClick: string;
+  shortcutsKeyShiftClick: string;
+  shortcutsKeyDragEmpty: string;
+
+  // ── Autolagring / gjenoppretting (localDraft.ts) ──────────────────────────
+  draftRestoreTitle: string;
+  draftRestoreIntro: string;          // '...{age}...'
+  draftRestoreProject: string;        // '...{name}...{shapes}...'
+  draftRestoreSavedVersion: string;   // '...{age}...' — alderen på versjonen i skyen
+  draftRestoreRestore: string;        // primærknapp
+  draftRestoreDiscard: string;
+  draftRestoreDiscardConfirm: string;
+  draftRestoreKeepHint: string;       // forklarer hva «Lukk» gjør
+  draftShapeCountOne: string;
+  draftShapeCount: string;            // '...{count}...'
+  draftAgeNow: string;
+  draftAgeMinuteOne: string;
+  draftAgeMinutes: string;            // '...{count}...'
+  draftAgeHourOne: string;
+  draftAgeHours: string;              // '...{count}...'
+  draftAgeDayOne: string;
+  draftAgeDays: string;               // '...{count}...'
+  draftRestoredToast: string;
+
+  // ── Standardvisninger (SceneCanvas) ───────────────────────────────────────
+  sceneViewsLabel: string;            // overskrift i visnings-menyen
+  sceneViewsTooltip: string;          // title på knappen som åpner menyen
+  sceneViewFit: string;
+  sceneViewFitTooltip: string;        // '...{key}...'
+  sceneViewTop: string;
+  sceneViewFront: string;
+  sceneViewRight: string;
+  sceneViewLeft: string;
+  sceneViewBack: string;
+  sceneViewTooltip: string;           // '...{view}...{key}...'
+  shortcutsSectionView: string;
+  shortcutsViewFit: string;
+  shortcutsViewHome: string;
+  shortcutsViewStandard: string;
+
+  // ── SVG-import (svgImport.ts) ─────────────────────────────────────────────
+  shapeImportSvgTitle: string;
+  shapeImportSvgLabel: string;
+  shapeSvgInvalid: string;
+  shapeSvgNoPaths: string;
+  shapeSvgTooComplex: string;         // '...{count}...{limit}...'
+  shapeSvgFillQuestion: string;
+
   // ── Felles ──────────────────────────────────────────────────────────────
   commonClose: string;
   commonCancel: string;
@@ -386,6 +469,7 @@ export const NB_TEXTS: AkseTexts = {
   transformPropertiesHeader: 'Egenskaper',
   transformText: 'Tekst',
   transformEditSketch: 'Rediger plantegning',
+  transformEditScribble: 'Rediger tegning',
   transformPositionLabel: 'Posisjon (mm) — venstre hjørne',
   transformDecreaseAxis: 'Reduser {axis}',
   transformIncreaseAxis: 'Øk {axis}',
@@ -488,7 +572,7 @@ export const NB_TEXTS: AkseTexts = {
   scribbleTitle: 'Tegn en figur',
   scribbleHintIntro: 'Tegn én eller flere streker.',
   scribbleHintFillMode: 'Streken behandles som en lukket figur som fylles og ekstruderes.',
-  scribbleHintLineMode: 'Hver strek blir til en tykk linje (3mm) ekstrudert til 20mm høy.',
+  scribbleHintLineMode: 'Hver strek blir til en tykk linje ekstrudert til 20mm høy.',
   scribbleDrawTooltip: 'Tegn streker',
   scribbleDraw: 'Tegn',
   scribbleEraseTooltip: 'Visk bort der du gnir',
@@ -496,6 +580,9 @@ export const NB_TEXTS: AkseTexts = {
   scribbleUndoTooltip: 'Angre (Ctrl/Cmd+Z)',
   scribbleRedoTooltip: 'Gjør om (Ctrl/Cmd+Shift+Z)',
   scribbleFillToggle: 'Fyll figur (lukk og fyll streken)',
+  scribbleStrokeLabel: 'Strektykkelse (mm)',
+  scribbleStrokeTooltip: 'Hvor tykk streken blir i 3D. Justeres i trinn på 0,2 mm.',
+  scribbleStrokeFillDisabled: 'Strektykkelse brukes ikke når «Fyll figur» er på — da lukkes streken til en flate.',
   scribblePreview3D: '3D-forhåndsvisning',
   scribblePreviewEmpty: 'Tegn en strek for å se 3D-modellen',
   scribbleClear: 'Tøm',
@@ -603,6 +690,81 @@ export const NB_TEXTS: AkseTexts = {
   sceneViewPanRight: 'Flytt kameraet til høyre',
   sceneViewPanUp: 'Flytt kameraet opp',
   sceneViewPanDown: 'Flytt kameraet ned',
+  shortcutsTitle: 'Hurtigtaster',
+  shortcutsOpenHint: 'Hurtigtaster (trykk ?)',
+  shortcutsSectionTools: 'Verktøy',
+  shortcutsSectionShape: 'Valgt figur',
+  shortcutsSectionEdit: 'Redigering',
+  shortcutsSectionMouse: 'Mus',
+  shortcutsSectionBlueprint: 'Inne i Plantegning',
+  shortcutsGizmoMove: 'Flytte-pilene',
+  shortcutsGizmoRotate: 'Roter rundt valgt akse',
+  shortcutsSelectAll: 'Velg alle',
+  shortcutsGroup: 'Grupper',
+  shortcutsUngroup: 'Avgrupper',
+  shortcutsDelete: 'Slett valgte',
+  shortcutsNudge: 'Flytt ett snap-steg bortover',
+  shortcutsNudgeZ: 'Flytt opp eller ned',
+  shortcutsCancelPlacement: 'Avbryt plassering, eller opphev valget',
+  shortcutsSelectDrag: 'Velg figur, eller dra den',
+  shortcutsRubberBand: 'Marker flere i et område',
+  shortcutsAddToSelection: 'Legg til i utvalget',
+  shortcutsOpenEditor: 'Åpne plantegningen eller tegningen',
+  shortcutsOrbit: 'Roter scenen',
+  shortcutsPan: 'Flytt scenen sideveis',
+  shortcutsZoom: 'Zoom inn og ut',
+  shortcutsNudgeBlueprint: 'Flytt figuren (Shift = 10 mm)',
+  shortcutsKeyArrows: 'Piltaster',
+  shortcutsKeyShiftArrows: 'Shift + ↑↓',
+  shortcutsKeyLeftDrag: 'Venstre',
+  shortcutsKeyRightDrag: 'Høyre-dra',
+  shortcutsKeyMiddleDrag: 'Midt-dra',
+  shortcutsKeyScroll: 'Scroll',
+  shortcutsKeyDoubleClick: 'Dobbeltklikk',
+  shortcutsKeyShiftClick: 'Shift + klikk',
+  shortcutsKeyDragEmpty: 'Dra i tomt felt',
+
+  draftRestoreTitle: 'Vil du fortsette der du slapp?',
+  draftRestoreIntro: 'Vi fant arbeid fra {age} som ikke var lagret. Vil du hente det tilbake?',
+  draftRestoreProject: '{name} — {shapes}',
+  draftRestoreSavedVersion: 'Den lagrede versjonen er fra {age}.',
+  draftRestoreRestore: 'Hent tilbake',
+  draftRestoreDiscard: 'Forkast',
+  draftRestoreDiscardConfirm: 'Er du sikker på at du vil slette det ulagrede arbeidet?',
+  draftRestoreKeepHint: 'Lukker du, blir arbeidet liggende — du får spørsmålet igjen neste gang.',
+  draftShapeCountOne: '1 figur',
+  draftShapeCount: '{count} figurer',
+  draftAgeNow: 'nå nettopp',
+  draftAgeMinuteOne: 'ett minutt siden',
+  draftAgeMinutes: '{count} minutter siden',
+  draftAgeHourOne: 'en time siden',
+  draftAgeHours: '{count} timer siden',
+  draftAgeDayOne: 'i går',
+  draftAgeDays: '{count} dager siden',
+  draftRestoredToast: 'Arbeidet er hentet tilbake',
+
+  sceneViewsLabel: 'Visninger',
+  sceneViewsTooltip: 'Velg standardvisning',
+  sceneViewFit: 'Tilpass',
+  sceneViewFitTooltip: 'Tilpass — zoom slik at hele modellen er synlig ({key})',
+  sceneViewTop: 'Ovenfra',
+  sceneViewFront: 'Forfra',
+  sceneViewRight: 'Fra høyre',
+  sceneViewLeft: 'Fra venstre',
+  sceneViewBack: 'Bakfra',
+  sceneViewTooltip: '{view} — hurtigtast {key}',
+  shortcutsSectionView: 'Visning',
+  shortcutsViewFit: 'Tilpass — zoom til hele modellen',
+  shortcutsViewHome: 'Hjem — tilbake til startvinkelen',
+  shortcutsViewStandard: 'Ovenfra / forfra / fra høyre / fra venstre',
+
+  shapeImportSvgTitle: 'Importer SVG-fil (tegning fra Vektor eller et annet program)',
+  shapeImportSvgLabel: 'SVG-fil',
+  shapeSvgInvalid: 'Kunne ikke lese SVG-filen. Sjekk at den er en gyldig SVG.',
+  shapeSvgNoPaths: 'Fant ingen streker i SVG-filen. Tekst må gjøres om til baner før eksport.',
+  shapeSvgTooComplex: 'Tegningen har {count} punkter — grensen her er {limit}. Forenkle den og prøv igjen.',
+  shapeSvgFillQuestion: 'Skal figuren fylles? Trykk OK for en fylt flate, eller Avbryt for bare streken.',
+
   commonClose: 'Lukk',
   commonCancel: 'Avbryt',
   cloudSaveTitle: 'Lagre online',
@@ -678,6 +840,7 @@ export const EN_TEXTS: AkseTexts = {
   transformPropertiesHeader: 'Properties',
   transformText: 'Text',
   transformEditSketch: 'Edit blueprint',
+  transformEditScribble: 'Edit drawing',
   transformPositionLabel: 'Position (mm) — left corner',
   transformDecreaseAxis: 'Decrease {axis}',
   transformIncreaseAxis: 'Increase {axis}',
@@ -780,7 +943,7 @@ export const EN_TEXTS: AkseTexts = {
   scribbleTitle: 'Draw a shape',
   scribbleHintIntro: 'Draw one or more strokes.',
   scribbleHintFillMode: 'The stroke is treated as a closed shape that is filled and extruded.',
-  scribbleHintLineMode: 'Each stroke becomes a thick line (3mm) extruded to 20mm high.',
+  scribbleHintLineMode: 'Each stroke becomes a thick line extruded to 20mm high.',
   scribbleDrawTooltip: 'Draw strokes',
   scribbleDraw: 'Draw',
   scribbleEraseTooltip: 'Erase where you rub',
@@ -788,6 +951,9 @@ export const EN_TEXTS: AkseTexts = {
   scribbleUndoTooltip: 'Undo (Ctrl/Cmd+Z)',
   scribbleRedoTooltip: 'Redo (Ctrl/Cmd+Shift+Z)',
   scribbleFillToggle: 'Fill shape (close and fill the stroke)',
+  scribbleStrokeLabel: 'Stroke width (mm)',
+  scribbleStrokeTooltip: 'How thick the stroke becomes in 3D. Adjusted in steps of 0.2 mm.',
+  scribbleStrokeFillDisabled: 'Stroke width is not used when “Fill shape” is on — the stroke is closed into a surface instead.',
   scribblePreview3D: '3D preview',
   scribblePreviewEmpty: 'Draw a stroke to see the 3D model',
   scribbleClear: 'Clear',
@@ -895,6 +1061,81 @@ export const EN_TEXTS: AkseTexts = {
   sceneViewPanRight: 'Move the camera right',
   sceneViewPanUp: 'Move the camera up',
   sceneViewPanDown: 'Move the camera down',
+  shortcutsTitle: 'Keyboard shortcuts',
+  shortcutsOpenHint: 'Keyboard shortcuts (press ?)',
+  shortcutsSectionTools: 'Tools',
+  shortcutsSectionShape: 'Selected shape',
+  shortcutsSectionEdit: 'Editing',
+  shortcutsSectionMouse: 'Mouse',
+  shortcutsSectionBlueprint: 'Inside Blueprint',
+  shortcutsGizmoMove: 'Move arrows',
+  shortcutsGizmoRotate: 'Rotate around the chosen axis',
+  shortcutsSelectAll: 'Select all',
+  shortcutsGroup: 'Group',
+  shortcutsUngroup: 'Ungroup',
+  shortcutsDelete: 'Delete selected',
+  shortcutsNudge: 'Move one snap step sideways',
+  shortcutsNudgeZ: 'Move up or down',
+  shortcutsCancelPlacement: 'Cancel placing, or clear the selection',
+  shortcutsSelectDrag: 'Select a shape, or drag it',
+  shortcutsRubberBand: 'Select several within an area',
+  shortcutsAddToSelection: 'Add to the selection',
+  shortcutsOpenEditor: 'Open the blueprint or the drawing',
+  shortcutsOrbit: 'Rotate the scene',
+  shortcutsPan: 'Move the scene sideways',
+  shortcutsZoom: 'Zoom in and out',
+  shortcutsNudgeBlueprint: 'Move the figure (Shift = 10 mm)',
+  shortcutsKeyArrows: 'Arrow keys',
+  shortcutsKeyShiftArrows: 'Shift + ↑↓',
+  shortcutsKeyLeftDrag: 'Left',
+  shortcutsKeyRightDrag: 'Right-drag',
+  shortcutsKeyMiddleDrag: 'Middle-drag',
+  shortcutsKeyScroll: 'Scroll',
+  shortcutsKeyDoubleClick: 'Double-click',
+  shortcutsKeyShiftClick: 'Shift + click',
+  shortcutsKeyDragEmpty: 'Drag empty space',
+
+  draftRestoreTitle: 'Continue where you left off?',
+  draftRestoreIntro: 'We found work from {age} that was never saved. Do you want it back?',
+  draftRestoreProject: '{name} — {shapes}',
+  draftRestoreSavedVersion: 'The saved version is from {age}.',
+  draftRestoreRestore: 'Bring it back',
+  draftRestoreDiscard: 'Discard',
+  draftRestoreDiscardConfirm: 'Are you sure you want to delete the unsaved work?',
+  draftRestoreKeepHint: 'If you close this, the work stays — you will be asked again next time.',
+  draftShapeCountOne: '1 shape',
+  draftShapeCount: '{count} shapes',
+  draftAgeNow: 'just now',
+  draftAgeMinuteOne: 'a minute ago',
+  draftAgeMinutes: '{count} minutes ago',
+  draftAgeHourOne: 'an hour ago',
+  draftAgeHours: '{count} hours ago',
+  draftAgeDayOne: 'yesterday',
+  draftAgeDays: '{count} days ago',
+  draftRestoredToast: 'Your work is back',
+
+  sceneViewsLabel: 'Views',
+  sceneViewsTooltip: 'Pick a standard view',
+  sceneViewFit: 'Fit',
+  sceneViewFitTooltip: 'Fit — zoom so the whole model fits ({key})',
+  sceneViewTop: 'Top',
+  sceneViewFront: 'Front',
+  sceneViewRight: 'Right',
+  sceneViewLeft: 'Left',
+  sceneViewBack: 'Back',
+  sceneViewTooltip: '{view} — shortcut {key}',
+  shortcutsSectionView: 'View',
+  shortcutsViewFit: 'Fit — zoom to the whole model',
+  shortcutsViewHome: 'Home — back to the starting angle',
+  shortcutsViewStandard: 'Top / front / right / left',
+
+  shapeImportSvgTitle: 'Import SVG file (a drawing from Vektor or another program)',
+  shapeImportSvgLabel: 'SVG file',
+  shapeSvgInvalid: 'Could not read the SVG file. Check that it is a valid SVG.',
+  shapeSvgNoPaths: 'No strokes found in the SVG file. Text must be converted to paths before export.',
+  shapeSvgTooComplex: 'The drawing has {count} points — the limit here is {limit}. Simplify it and try again.',
+  shapeSvgFillQuestion: 'Should the shape be filled? Press OK for a filled surface, or Cancel for just the outline.',
+
   commonClose: 'Close',
   commonCancel: 'Cancel',
   cloudSaveTitle: 'Save online',

@@ -1,30 +1,49 @@
 <!-- Copyright (C) 2026 Skaperiet (Joachim Haagen Skeie) — SPDX-License-Identifier: AGPL-3.0-only -->
 <script lang="ts">
   import ScribblePreview3D from './ScribblePreview3D.svelte';
+  import {
+    DEFAULT_SCRIBBLE_STROKE_MM,
+    SCRIBBLE_STROKE_STEP_MM,
+    MIN_SCRIBBLE_STROKE_MM,
+    MAX_SCRIBBLE_STROKE_MM,
+    normalizeScribbleStroke,
+  } from '$lib/akse/scribbleGeometry';
   import { getAkseConfig } from '$lib/config';
 
   const config = getAkseConfig();
 
-  let { onCommit, onClose } = $props<{
-    onCommit: (paths: number[][], fill: boolean) => void;
+  let { onCommit, onClose, initialPaths, initialFill, initialStroke } = $props<{
+    onCommit: (paths: number[][], fill: boolean, strokeMm: number) => void;
     onClose: () => void;
+    /** Streker i mm når en eksisterende tegning åpnes for redigering. */
+    initialPaths?: number[][];
+    initialFill?: boolean;
+    initialStroke?: number;
   }>();
 
   const CANVAS_SIZE = 400;
-  const STROKE_WIDTH_PX = 12;  // visuell tykkelse på canvas (skaleres til 3mm i 3D)
+  // Lerretet er 100 mm bredt (se toMmPaths), så 4 px = 1 mm. Streken tegnes
+  // derfor i den tykkelsen den faktisk får i 3D.
+  const PX_PER_MM = CANVAS_SIZE / 100;
   const ERASER_RADIUS_PX = 14; // viskelærets radius (litt større enn streken)
 
   let canvasEl: HTMLCanvasElement;
   let ctx: CanvasRenderingContext2D | null = null;
   let isDrawing = $state(false);
-  let allPaths = $state<number[][]>([]);  // flat [x0,y0,x1,y1,...] per strek
+  let allPaths = $state<number[][]>([]);  // flat [x0,y0,x1,y1,...] per strek i lerret-piksler
   let currentPath: number[] = [];
-  let fillMode = $state(false);  // toggle: tegn fylt figur vs ribbon-strek
+  // initial*-propene leses bevisst bare ved oppstart: modalen monteres på nytt
+  // hver gang den åpnes, og videre endringer eies av editoren.
+  let fillMode = $state(initialFill ?? false);  // toggle: tegn fylt figur vs ribbon-strek
+  // Strektykkelse i mm. Justeres i trinn på 0,2 — ikke brukt i fyllmodus,
+  // der streken lukkes til en flate.
+  let strokeMm = $state(normalizeScribbleStroke(initialStroke));
+  let strokePx = $derived(strokeMm * PX_PER_MM);
 
   // Verktøy: tegn nye streker, eller visk bort der du gnir (deler streker ved behov)
   let tool = $state<'draw' | 'erase'>('draw');
   let eraserPos = $state<{ x: number; y: number } | null>(null);
-  let isErasing = false;
+  let isErasing = $state(false);  // $state: 3D-ruta pauses mens man visker
   let eraseSnapshotTaken = false; // én undo-snapshot per visk-bevegelse
 
   // Undo/redo: snapshots av allPaths (dypkopiert via JSON for enkelhet)
@@ -75,6 +94,36 @@
     }
   });
 
+  // Åpnes editoren på en eksisterende tegning, legges strekene inn én gang.
+  let initialLoaded = false;
+  $effect(() => {
+    if (initialLoaded) return;
+    initialLoaded = true;
+    if (initialPaths && initialPaths.length > 0) {
+      allPaths = fromMmPaths(initialPaths);
+      redraw();
+    }
+  });
+
+  // Tegn lerretet på nytt når tykkelsen endres, så streken man ser er den
+  // tykkelsen man faktisk får. Uten dette beholdt allerede tegnede streker
+  // tykkelsen de ble tegnet med.
+  $effect(() => {
+    strokePx;  // spor
+    redraw();
+  });
+
+  let redrawQueued = false;
+  /** Opptegning på neste animasjonsbilde. Flere kall i samme bilde slås sammen. */
+  function scheduleRedraw() {
+    if (redrawQueued) return;
+    redrawQueued = true;
+    requestAnimationFrame(() => {
+      redrawQueued = false;
+      redraw();
+    });
+  }
+
   function redraw() {
     if (!ctx) return;
     // Bakgrunn + rutenett
@@ -93,7 +142,7 @@
 
     // Tegn alle ferdige streker
     ctx.strokeStyle = '#007bff';
-    ctx.lineWidth = STROKE_WIDTH_PX;
+    ctx.lineWidth = strokePx;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     for (const path of allPaths) {
@@ -188,7 +237,7 @@
     if (tool === 'erase') {
       eraserPos = { x, y };
       if (isErasing) eraseAt(x, y);
-      redraw();
+      scheduleRedraw();
       return;
     }
     if (!isDrawing) return;
@@ -197,7 +246,7 @@
     const dx = x - lastX, dy = y - lastY;
     if (dx * dx + dy * dy < 9) return;  // sample threshold 3px
     currentPath.push(x, y);
-    redraw();
+    scheduleRedraw();
   }
 
   function handlePointerUp() {
@@ -251,6 +300,21 @@
     });
   }
 
+  /** Inversen av toMmPaths: mm tilbake til lerret-piksler. */
+  function fromMmPaths(paths: number[][]): number[][] {
+    const MM_TO_PIXEL = CANVAS_SIZE / 100;  // 4
+    return paths.map((path) => {
+      const out: number[] = [];
+      for (let i = 0; i < path.length; i += 2) {
+        out.push(
+          path[i] * MM_TO_PIXEL + CANVAS_SIZE / 2,
+          -path[i + 1] * MM_TO_PIXEL + CANVAS_SIZE / 2,
+        );
+      }
+      return out;
+    });
+  }
+
   // Mates inn i 3D-forhåndsvisningen — oppdateres per fullført strek.
   let mmPaths = $derived(toMmPaths(allPaths));
 
@@ -259,7 +323,7 @@
       alert(config.texts.scribbleNoPathsError);
       return;
     }
-    onCommit(toMmPaths(allPaths), fillMode);
+    onCommit(toMmPaths(allPaths), fillMode, strokeMm);
   }
 </script>
 
@@ -300,6 +364,32 @@
         <input type="checkbox" bind:checked={fillMode} />
         {config.texts.scribbleFillToggle}
       </label>
+      <label
+        class="stroke-field"
+        class:dimmed={fillMode}
+        title={fillMode ? config.texts.scribbleStrokeFillDisabled : config.texts.scribbleStrokeTooltip}
+      >
+        <span>{config.texts.scribbleStrokeLabel}</span>
+        <!-- Mens man skriver tas tallet rått, så feltet ikke overskrives midt i
+             innskrivingen (å normalisere der gjorde «0.4» til «0.44»). Avrunding
+             til 0,2-trinn skjer ved change: blur, Enter og piltaster. -->
+        <input
+          type="number"
+          step={SCRIBBLE_STROKE_STEP_MM}
+          min={MIN_SCRIBBLE_STROKE_MM}
+          max={MAX_SCRIBBLE_STROKE_MM}
+          disabled={fillMode}
+          value={strokeMm}
+          oninput={(e) => {
+            const v = +e.currentTarget.value;
+            if (Number.isFinite(v) && v > 0) strokeMm = v;
+          }}
+          onchange={(e) => {
+            strokeMm = normalizeScribbleStroke(+e.currentTarget.value);
+            e.currentTarget.value = String(strokeMm);
+          }}
+        />
+      </label>
     </div>
     <div class="editor-row">
       <canvas
@@ -315,7 +405,7 @@
       ></canvas>
       <div class="side">
         <span class="side-label">{config.texts.scribblePreview3D}</span>
-        <ScribblePreview3D paths={mmPaths} fill={fillMode} />
+        <ScribblePreview3D paths={mmPaths} fill={fillMode} stroke={strokeMm} paused={isDrawing || isErasing} />
       </div>
     </div>
     <div class="actions">
@@ -403,6 +493,18 @@
     color: white;
     box-shadow: 0 2px 8px var(--akse-ring, rgba(37, 99, 235, 0.3));
   }
+  .stroke-field {
+    display: flex; align-items: center; gap: 6px;
+    font-size: 13px; color: var(--text-secondary, #64748b);
+  }
+  .stroke-field input {
+    width: 68px; padding: 5px 7px;
+    border: 1px solid var(--border-color, #e3e8f0);
+    border-radius: var(--akse-radius-sm, 8px);
+    font-family: inherit; font-size: 13px;
+  }
+  .stroke-field input:disabled { background: #f3f4f6; color: #9ca3af; cursor: not-allowed; }
+  .stroke-field.dimmed { opacity: 0.55; }
   .fill-toggle {
     display: flex; align-items: center; gap: 8px;
     font-size: 13px; font-weight: 500; color: #334155;

@@ -3,6 +3,7 @@
 // src/lib/akse/plantegning/SketchStore.svelte.ts
 import type { SketchData, SketchFigure, SketchFigureKind } from './sketchTypes';
 import { DEFAULT_EXTRUDE_HEIGHT_MM } from './sketchTypes';
+import { uniformScalePatches, type Point } from './scaleFigures';
 
 let uuidCounter = 0;
 function uuid(): string {
@@ -129,6 +130,23 @@ export class SketchStore {
     return newIds;
   }
 
+  /**
+   * Skaler de valgte figurene uniformt om et anker, i ett steg. Brukes når
+   * brukeren skriver inn en total bredde/høyde; hjørnehåndtakene har sin egen
+   * live-variant som regner fra tilstanden ved drag-start.
+   */
+  scaleSelected(factor: number, anchor: Point): void {
+    const selected = this.figures.filter(f => this.selectedIds.has(f.id));
+    if (selected.length === 0 || !(factor > 0)) return;
+    const patches = uniformScalePatches(selected, factor, anchor);
+    if (patches.size === 0) return;
+    this.snapshot();
+    this.figures = this.figures.map(f => {
+      const patch = patches.get(f.id);
+      return patch ? { ...f, ...patch } : f;
+    });
+  }
+
   // Drag-start: ta én snapshot for hele drag-operasjonen
   beginDrag(): void {
     this.snapshot();
@@ -158,6 +176,11 @@ export class SketchStore {
     } else {
       this.selectedIds = new Set(ids);
     }
+  }
+
+  /** Velg alle figurer i plantegningen. */
+  selectAll(): void {
+    this.selectedIds = new Set(this.figures.map(f => f.id));
   }
 
   deselectAll(): void {

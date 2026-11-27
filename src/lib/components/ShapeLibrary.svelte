@@ -9,6 +9,8 @@
   import type { SketchData } from '$lib/akse/plantegning/sketchTypes';
   import { DEFAULT_EXTRUDE_HEIGHT_MM } from '$lib/akse/plantegning/sketchTypes';
   import { parseStl } from '$lib/akse/stlImport';
+  import { parseSvg, MAX_SVG_POINTS } from '$lib/akse/svgImport';
+  import { DEFAULT_SCRIBBLE_STROKE_MM } from '$lib/akse/scribbleGeometry';
   import { getAkseConfig } from '$lib/config';
   import { interpolate, type AkseTexts } from '$lib/texts';
 
@@ -26,10 +28,14 @@
     hotkey?: string;      // tastatursnarvei (stor bokstav); understrekes i label
   };
 
+  // T er reservert av scene-snarveiene, så ingen av disse kan få forbokstaven
+  // sin. Bokstavene under finnes i både den norske og den engelske teksten
+  // (TeGning/DrawinG, PLantegning/BLueprint, TEkst/TExt), så understrekingen
+  // i knappen lærer bort riktig tast på begge språk.
   const drawingTools: Figure[] = [
-    { kind: 'scribble', labelKey: 'shapeDrawing', icon: 'fa-pencil' },
-    { kind: 'sketch',   labelKey: 'shapeSketch',  icon: 'fa-drafting-compass' },
-    { kind: 'text',     labelKey: 'shapeText',    icon: 'fa-font' },
+    { kind: 'scribble', labelKey: 'shapeDrawing', icon: 'fa-pencil',            hotkey: 'G' },
+    { kind: 'sketch',   labelKey: 'shapeSketch',  icon: 'fa-drafting-compass',  hotkey: 'L' },
+    { kind: 'text',     labelKey: 'shapeText',    icon: 'fa-font',              hotkey: 'E' },
   ];
 
   // Fylltoner: f-mid = hovedflate, f-light = topp/lysflate, f-dark = skyggeflate.
@@ -46,7 +52,8 @@
 
   // Hotkeys: K/S er opptatt av forbokstav-kollisjoner (Kube/Kule/Kjegle/Kile,
   // Sylinder/Smultring) — bruk en distinkt bokstav fra hvert ord, understreket i label.
-  // T og R er reservert av scene-snarveiene (flytt/roter gizmo).
+  // Opptatt ellers: T og R av scene-snarveiene (flytt/roter gizmo), H av
+  // solid/hull, og G/L/E av tegneverktøyene over.
   const primitives: Figure[] = [
     { kind: 'box',      labelKey: 'shapeBox',      svg: shapeSvgs.box,      hotkey: 'K' },
     { kind: 'cylinder', labelKey: 'shapeCylinder',  svg: shapeSvgs.cylinder, hotkey: 'S' },
@@ -69,19 +76,27 @@
     if (store.readOnly) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (showScribbleEditor || showPlantegningEditor) return;
+    // Leser man hurtigtast-panelet, skal ikke tastene man prøver legge igjen
+    // figurer i plasser-modus bak modalen.
+    if (store.shortcutsOpen) return;
     const t = e.target as HTMLElement | null;
     if (
       t instanceof HTMLInputElement ||
       t instanceof HTMLTextAreaElement ||
       (t && t.isContentEditable)
     ) return;
-    const fig = primitives.find((f) => f.hotkey === e.key.toUpperCase());
+    const tast = e.key.toUpperCase();
+    const fig =
+      drawingTools.find((f) => f.hotkey === tast) ??
+      primitives.find((f) => f.hotkey === tast);
     if (!fig) return;
     e.preventDefault();
     add(fig.kind);  // samme som klikk: toggler place-mode for figuren
   }
 
   let showScribbleEditor = $state(false);
+  let scribbleEditingId = $state<string | null>(null);
+  let scribbleInitial = $state<{ paths: number[][]; fill: boolean; stroke: number } | null>(null);
   let showPlantegningEditor = $state(false);
   let plantegningInitialData = $state<SketchData | null>(null);
   let plantegningEditingId = $state<string | null>(null);
@@ -94,6 +109,8 @@
   function add(kind: ShapeKind) {
     if (store.readOnly) return;
     if (kind === 'scribble') {
+      scribbleEditingId = null;
+      scribbleInitial = null;
       showScribbleEditor = true;
       return;
     }
@@ -113,9 +130,15 @@
     }
   }
 
-  function handleScribbleCommit(paths: number[][], fill: boolean) {
-    store.addScribbleShape(paths, fill);
+  function handleScribbleCommit(paths: number[][], fill: boolean, strokeMm: number) {
+    if (scribbleEditingId) {
+      store.updateScribbleShape(scribbleEditingId, paths, fill, strokeMm);
+    } else {
+      store.addScribbleShape(paths, fill, strokeMm);
+    }
     showScribbleEditor = false;
+    scribbleEditingId = null;
+    scribbleInitial = null;
   }
 
   function handlePlantegningCommit(data: SketchData) {
@@ -175,6 +198,62 @@
     }
   }
 
+  let svgInput: HTMLInputElement;
+
+  /**
+   * SVG-import: tegningen blir en vanlig «tegning»-figur, altså samme format
+   * som tegneverktøyet lager. Dermed kan den redigeres videre der, og den går
+   * gjennom CSG og STL-eksporten som alt annet.
+   */
+  async function handleSvgFile(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';  // tillat re-import av samme fil
+    if (!file || store.readOnly) return;
+    try {
+      const result = parseSvg(await file.text());
+      if (result.paths.length === 0) {
+        alert(config.texts.shapeSvgNoPaths);
+        return;
+      }
+      if (result.pointCount > MAX_SVG_POINTS) {
+        alert(
+          interpolate(config.texts.shapeSvgTooComplex, {
+            count: fmtCount(result.pointCount),
+            limit: fmtCount(MAX_SVG_POINTS),
+          }),
+        );
+        return;
+      }
+      // En logo eller silhuett skal normalt fylles; strektegninger skal ikke.
+      // Valget kan gjøres om igjen senere via «Rediger tegning».
+      const fill = confirm(config.texts.shapeSvgFillQuestion);
+      store.addScribbleShape(result.paths, fill);
+    } catch (err) {
+      console.error('SVG-import feilet:', err);
+      alert(config.texts.shapeSvgInvalid);
+    }
+  }
+
+  // Observer store.editingScribbleId og åpne tegne-editoren når den settes.
+  $effect(() => {
+    const id = store.editingScribbleId;
+    if (!id) return;
+    const shape = store.project.shapes.find(s => s.id === id);
+    if (!shape || shape.kind !== 'scribble') {
+      store.editingScribbleId = null;
+      return;
+    }
+    scribbleInitial = {
+      paths: (shape.paths ?? (shape.points ? [shape.points] : [])).map(p => [...p]),
+      fill: shape.scribbleFill ?? false,
+      stroke: shape.scribbleStroke ?? DEFAULT_SCRIBBLE_STROKE_MM,
+    };
+    scribbleEditingId = id;
+    showScribbleEditor = true;
+    store.editingScribbleId = null;
+  });
+
   // Observer store.editingSketchId og åpne editor når den settes.
   $effect(() => {
     const id = store.editingSketchId;
@@ -198,20 +277,23 @@
   <h3 class="property-label">{config.texts.shapeDrawingToolsHeading}</h3>
   <div class="figure-grid">
     {#each drawingTools as fig (fig.kind)}
+      {@const [pre, hot, post] = splitLabel(config.texts[fig.labelKey], fig.hotkey)}
       <button
         type="button"
         class="figure-btn"
         class:active={store.pendingShapeKind === fig.kind}
         onclick={() => add(fig.kind)}
         disabled={store.readOnly}
-        title={config.texts[fig.labelKey]}
+        title={fig.hotkey ? interpolate(config.texts.shapeWithHotkey, { label: config.texts[fig.labelKey], hotkey: fig.hotkey }) : config.texts[fig.labelKey]}
       >
         {#if fig.svg}
           <svg class="icon shape-icon" viewBox="0 0 64 64" aria-hidden="true">{@html fig.svg}</svg>
         {:else if fig.icon}
           <i class="fa-solid {fig.icon} icon" style={fig.iconStyle ?? ''}></i>
         {/if}
-        <span class="label">{config.texts[fig.labelKey]}</span>
+        <span class="label">
+          {#if hot}{pre}<span class="hotkey-letter">{hot}</span>{post}{:else}{config.texts[fig.labelKey]}{/if}
+        </span>
       </button>
     {/each}
   </div>
@@ -252,6 +334,16 @@
       <i class="fa-solid fa-file-import icon"></i>
       <span class="label">{config.texts.shapeImportStlLabel}</span>
     </button>
+    <button
+      type="button"
+      class="figure-btn"
+      onclick={() => svgInput.click()}
+      disabled={store.readOnly}
+      title={config.texts.shapeImportSvgTitle}
+    >
+      <i class="fa-solid fa-bezier-curve icon"></i>
+      <span class="label">{config.texts.shapeImportSvgLabel}</span>
+    </button>
   </div>
   <input
     type="file"
@@ -260,12 +352,26 @@
     onchange={handleStlFile}
     style="display: none;"
   />
+  <input
+    type="file"
+    accept=".svg,image/svg+xml"
+    bind:this={svgInput}
+    onchange={handleSvgFile}
+    style="display: none;"
+  />
 </div>
 
 {#if showScribbleEditor}
   <ScribbleEditor
+    initialPaths={scribbleInitial?.paths}
+    initialFill={scribbleInitial?.fill}
+    initialStroke={scribbleInitial?.stroke}
     onCommit={handleScribbleCommit}
-    onClose={() => (showScribbleEditor = false)}
+    onClose={() => {
+      showScribbleEditor = false;
+      scribbleEditingId = null;
+      scribbleInitial = null;
+    }}
   />
 {/if}
 

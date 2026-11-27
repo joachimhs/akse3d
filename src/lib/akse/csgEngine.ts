@@ -264,9 +264,9 @@ export function buildShapeGeometry(shape: Shape): THREE.BufferGeometry | null {
       return buildScribbleFilledGeometryFromPaths(shape.paths, shape.size);
     }
     if (shape.paths && shape.paths.length > 0) {
-      return buildScribbleGeometryFromPaths(shape.paths, shape.size);
+      return buildScribbleGeometryFromPaths(shape.paths, shape.size, shape.scribbleStroke);
     }
-    return buildScribbleGeometry(shape.points ?? [], shape.size);
+    return buildScribbleGeometry(shape.points ?? [], shape.size, shape.scribbleStroke);
   }
   if (shape.kind === 'sketch') {
     if (!shape.sketchData) return null;
@@ -350,7 +350,7 @@ function hashGroup(shapes: Shape[]): string {
           allNums.push(...s.points);
         }
         const checksum = allNums.slice(0, 20).reduce((acc, n) => acc + n, 0);
-        return `${base}|scr:${allNums.length}:${checksum.toFixed(2)}|fill:${s.scribbleFill ? '1' : '0'}`;
+        return `${base}|scr:${allNums.length}:${checksum.toFixed(2)}|fill:${s.scribbleFill ? '1' : '0'}|stroke:${s.scribbleStroke ?? ''}`;
       }
       if (s.kind === 'stl') {
         // stlData er immutabel per shape, men duplikater kan dele id-uavhengig

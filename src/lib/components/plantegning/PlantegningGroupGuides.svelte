@@ -4,8 +4,14 @@
   import type { SketchStore } from '$lib/akse/plantegning/SketchStore.svelte';
   import type { SketchFigure } from '$lib/akse/plantegning/sketchTypes';
   import { polygonize } from '$lib/akse/plantegning/polygonize';
+  import { labelScaleFor } from '$lib/akse/plantegning/labelScale';
 
   const store = getContext<SketchStore>('sketchStore');
+
+  // Guide-etiketten er tegnet for 2,2 mm skrift — mindre enn mål-etikettene,
+  // så den trenger sin egen faktor for å bli lesbar på et lite lerret.
+  const pxPerMm = getContext<() => number>('pxPerMm');
+  let ls = $derived(labelScaleFor(2.2, pxPerMm?.() ?? 0));
 
   interface Box {
     minX: number; maxX: number; minY: number; maxY: number;
@@ -171,8 +177,8 @@
     {/if}
     <g transform="translate({midX}, {midY}) scale(1, -1)">
       {#if isActive}
-        <foreignObject x="-7" y="-2" width="14" height="4">
-          <div xmlns="http://www.w3.org/1999/xhtml" class="dim-edit-wrap">
+        <foreignObject x={-7 * ls} y={-2 * ls} width={14 * ls} height={4 * ls}>
+          <div xmlns="http://www.w3.org/1999/xhtml" class="dim-edit-wrap" style="font-size: {2.2 * ls}px">
             <input class="group-edit-input" type="number" step="0.1" bind:value={editValue}
                    use:focusSelect
                    onpointerdown={stop} onclick={stop}
@@ -181,9 +187,9 @@
           </div>
         </foreignObject>
       {:else}
-        <rect x="-5" y="-1.8" width="10" height="3.6" fill="white" fill-opacity="0.85" stroke="#0ea5e9" stroke-width="0.1" rx="0.6" />
+        <rect x={-5 * ls} y={-1.8 * ls} width={10 * ls} height={3.6 * ls} fill="white" fill-opacity="0.85" stroke="#0ea5e9" stroke-width={0.1 * ls} rx={0.6 * ls} />
         <text x="0" y="0" text-anchor="middle" dominant-baseline="middle"
-              font-size="2.2" font-family="sans-serif" fill="#0369a1"
+              font-size={2.2 * ls} font-family="sans-serif" fill="#0369a1"
               onpointerdown={stop}
               onclick={(e) => { e.stopPropagation(); startEdit(g); }}
               style="cursor: pointer;">
@@ -197,7 +203,7 @@
 <style>
   :global(.group-edit-input) {
     width: 100%; height: 100%;
-    font-size: 2.2px; line-height: 1;
+    font-size: inherit; line-height: 1;
     padding: 0; margin: 0;
     border: 0.15px solid #0ea5e9; border-radius: 0.6px;
     box-sizing: border-box;

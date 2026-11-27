@@ -151,6 +151,18 @@
   }
   hr { border: none; border-top: 1px solid var(--border-color, #e5e7eb); margin: 4px 0; }
 
+  /* Lav skjermhøyde: tettere knapper, så hele lista — inkludert Angre og
+     Gjenta nederst — får plass uten å scrolle. Samme grep som i
+     egenskapspanelet. */
+  @media (max-height: 900px) {
+    .toolbar { gap: 4px; padding: 6px; }
+    .toolbar h3 { margin-bottom: 2px; font-size: 11px; }
+    .tools { gap: 3px; }
+    button { padding: 5px 9px; font-size: 13px; gap: 6px; }
+    .icon { font-size: 14px; width: 17px; }
+    hr { margin: 2px 0; }
+  }
+
   @media (max-width: 1023px) {
     .toolbar {
       flex-direction: row;

@@ -15,7 +15,15 @@
   // Levende 3D-forhåndsvisning for tegneverktøyet — samme uttrykk som
   // PlantegningPreview3D, men drevet av props (mm-stier + fyllmodus)
   // i stedet for sketch-store.
-  let { paths, fill } = $props<{ paths: number[][]; fill: boolean }>();
+  let { paths, fill, stroke, paused = false } = $props<{
+    paths: number[][];
+    fill: boolean;
+    stroke: number;
+    /** Sett mens brukeren tegner: scenen endrer seg ikke før strek er sluppet,
+        så rotasjonen er ren sløsing — og den konkurrerer med tegningen om
+        CPU/GPU på eldre maskiner. */
+    paused?: boolean;
+  }>();
 
   let containerEl: HTMLDivElement;
   let renderer: THREE.WebGLRenderer | undefined;
@@ -29,7 +37,7 @@
   const DEBOUNCE_MS = 250;
   // Matcher defaultsForKind('scribble') og bbox-logikken i addScribbleShape.
   const EXTRUDE_HEIGHT_MM = 20;
-  const STROKE_BUFFER = 4;
+
 
   const material = new THREE.MeshStandardMaterial({ color: 0x4a90e2 });
 
@@ -77,17 +85,34 @@
     });
     resizeObserver.observe(containerEl);
 
-    let last = performance.now();
+    startLoop();
+
+    rebuild(paths.map((p: number[]) => [...p]), fill, stroke);
+  });
+
+  let lastFrame = 0;
+  function startLoop() {
+    if (frameId !== null || !renderer) return;
+    lastFrame = performance.now();
     const animate = (now: number) => {
       frameId = requestAnimationFrame(animate);
-      const dt = (now - last) / 1000;
-      last = now;
+      const dt = (now - lastFrame) / 1000;
+      lastFrame = now;
       modelGroup.rotation.y += ROTATION_SPEED * dt;
       renderer!.render(scene, camera);
     };
     frameId = requestAnimationFrame(animate);
+  }
 
-    rebuild(paths.map((p: number[]) => [...p]), fill);
+  function stopLoop() {
+    if (frameId === null) return;
+    cancelAnimationFrame(frameId);
+    frameId = null;
+  }
+
+  $effect(() => {
+    if (paused) stopLoop();
+    else startLoop();
   });
 
   onDestroy(() => {
@@ -103,12 +128,13 @@
   $effect(() => {
     const p = paths.map((path: number[]) => [...path]); // les dypt = reaktiv sporing
     const f = fill;
+    const s = stroke;
     if (rebuildTimer !== null) clearTimeout(rebuildTimer);
-    rebuildTimer = setTimeout(() => rebuild(p, f), DEBOUNCE_MS);
+    rebuildTimer = setTimeout(() => rebuild(p, f, s), DEBOUNCE_MS);
   });
 
   /** Samme størrelses-konvensjon som addScribbleShape i ProjectStore. */
-  function computeSize(p: number[][]): [number, number, number] {
+  function computeSize(p: number[][], strokeMm: number): [number, number, number] {
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
     for (const path of p) {
       for (let i = 0; i < path.length; i += 2) {
@@ -118,8 +144,11 @@
         if (path[i + 1] > maxY) maxY = path[i + 1];
       }
     }
-    const w = Math.max(10, Math.ceil(maxX - minX) + STROKE_BUFFER);
-    const d = Math.max(10, Math.ceil(maxY - minY) + STROKE_BUFFER);
+    // Samme buffer-regel som addScribbleShape — ellers ville forhåndsvisningen
+    // vist en annen tykkelse enn figuren man faktisk får.
+    const buffer = strokeMm;
+    const w = Math.max(10, Math.ceil(maxX - minX) + buffer);
+    const d = Math.max(10, Math.ceil(maxY - minY) + buffer);
     return [w, d, EXTRUDE_HEIGHT_MM];
   }
 
@@ -131,7 +160,7 @@
     }
   }
 
-  function rebuild(p: number[][], f: boolean) {
+  function rebuild(p: number[][], f: boolean, strokeMm: number) {
     if (!modelGroup) return; // scenen er ikke satt opp ennå
 
     if (p.length === 0) {
@@ -142,10 +171,10 @@
 
     let geom: THREE.BufferGeometry | null = null;
     try {
-      const size = computeSize(p);
+      const size = computeSize(p, strokeMm);
       geom = f
         ? buildScribbleFilledGeometryFromPaths(p, size)
-        : buildScribbleGeometryFromPaths(p, size);
+        : buildScribbleGeometryFromPaths(p, size, strokeMm);
     } catch (e) {
       console.warn('[Tegning] 3D-preview kunne ikke bygges:', e);
       status = 'error';

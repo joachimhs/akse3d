@@ -12,7 +12,13 @@
   import { ProjectStore, STORE_CONTEXT_KEY } from '$lib/akse/ProjectStore.svelte';
   import { CsgEngine, CSG_ENGINE_CONTEXT_KEY, buildShapeGeometry, type CompiledMesh } from '$lib/akse/csgEngine';
   import { buildGeometry, defaultsForKind, applyTransform } from '$lib/akse/shapes';
-  import { orbitAroundTarget, panInScreenPlane } from '$lib/akse/cameraNav';
+  import {
+    orbitAroundTarget,
+    panInScreenPlane,
+    cameraForView,
+    cameraForFit,
+    type StandardView,
+  } from '$lib/akse/cameraNav';
   import { createRenderer, webglFailureReason } from '$lib/akse/webgl';
   import type { Shape, ShapeKind } from '$lib/models';
   import { getAkseConfig } from '$lib/config';
@@ -362,15 +368,13 @@
     controls.enableDamping = viewAnimPrevDamping;
   }
 
-  /** Animer kameraet jevnt tilbake til startvinkelen (Hjem-knapp). */
-  function resetCameraView() {
+  /** Animer kameraet jevnt til en ny posisjon og et nytt mål. */
+  function animateCameraTo(endPos: THREE.Vector3, endTarget: THREE.Vector3) {
     if (!camera || !controls) return;
     stopViewAnimation();
 
     const startPos = camera.position.clone();
     const startTarget = controls.target.clone();
-    const endPos = new THREE.Vector3(...HOME_CAMERA_POS);
-    const endTarget = new THREE.Vector3(...HOME_CAMERA_TARGET);
     const duration = 450;
     const t0 = performance.now();
 
@@ -393,6 +397,89 @@
       }
     };
     viewAnimId = requestAnimationFrame(step);
+  }
+
+  /** Animer kameraet tilbake til startvinkelen (Hjem-knapp). */
+  function resetCameraView() {
+    animateCameraTo(new THREE.Vector3(...HOME_CAMERA_POS), new THREE.Vector3(...HOME_CAMERA_TARGET));
+  }
+
+  // ── Standardvisninger og «Tilpass» ─────────────────────────────────────────
+  // Uten disse finnes det ingen vei tilbake når modellen har havnet utenfor
+  // bildet: man må prøve seg frem med orbit og zoom til den dukker opp igjen.
+
+  /**
+   * Det kameraet skal ramme inn: modellen hvis det er noe der, ellers hele
+   * arbeidsplaten — et tomt prosjekt har ingen bbox å zoome til.
+   */
+  function sceneBounds(): THREE.Box3 {
+    const box = new THREE.Box3();
+    if (shapeRoot) box.setFromObject(shapeRoot);
+    if (box.isEmpty()) {
+      const [w, d, h] = store.project.workplaneSize;
+      // Arbeidsplaten ligger i three sitt XZ-plan; brukerens høyde er Y.
+      box.set(
+        new THREE.Vector3(-w / 2, 0, -d / 2),
+        new THREE.Vector3(w / 2, Math.max(h / 4, 10), d / 2),
+      );
+    }
+    return box;
+  }
+
+  function cameraAspect(): number {
+    const el = renderer?.domElement;
+    const w = Math.max(el?.clientWidth ?? 1, 1);
+    const h = Math.max(el?.clientHeight ?? 1, 1);
+    return w / h;
+  }
+
+  function applyStandardView(view: StandardView) {
+    if (!camera || !controls) return;
+    if (view === 'home') {
+      resetCameraView();
+      return;
+    }
+    const { position, target } = cameraForView(view, sceneBounds(), camera.fov, cameraAspect());
+    animateCameraTo(position, target);
+  }
+
+  /** Zoom ut (eller inn) til hele modellen er synlig, uten å snu scenen. */
+  function fitAllInView() {
+    if (!camera || !controls) return;
+    const { position, target } = cameraForFit(
+      camera.position,
+      controls.target,
+      sceneBounds(),
+      camera.fov,
+      cameraAspect(),
+    );
+    animateCameraTo(position, target);
+  }
+
+  // Menyen under Hjem-knappen. Tastene står i hurtigtast-panelet også.
+  const STANDARD_VIEWS: { view: StandardView; key: string; labelKey: 'sceneViewFront' | 'sceneViewTop' | 'sceneViewRight' | 'sceneViewLeft'; icon: string }[] = [
+    { view: 'front', key: '1', labelKey: 'sceneViewFront', icon: 'fa-square' },
+    { view: 'top',   key: '2', labelKey: 'sceneViewTop',   icon: 'fa-table-cells-large' },
+    { view: 'right', key: '3', labelKey: 'sceneViewRight', icon: 'fa-caret-right' },
+    { view: 'left',  key: '4', labelKey: 'sceneViewLeft',  icon: 'fa-caret-left' },
+  ];
+  let viewsMenuOpen = $state(false);
+
+  // Klikk utenfor lukker menyen — den ligger over scenen, og skal ikke bli
+  // stående og dekke modellen når brukeren går videre.
+  $effect(() => {
+    if (!viewsMenuOpen) return;
+    const close = (e: PointerEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (!el?.closest?.('.views-menu-anchor')) viewsMenuOpen = false;
+    };
+    window.addEventListener('pointerdown', close);
+    return () => window.removeEventListener('pointerdown', close);
+  });
+
+  function chooseView(view: StandardView) {
+    viewsMenuOpen = false;
+    applyStandardView(view);
   }
 
   // ── Navigasjons-widgeten (ViewControls) ────────────────────────────────────
@@ -500,10 +587,17 @@
     if (hits.length === 0) return;
     const hit = hits[0].object;
     const shapeIds: string[] = hit.userData.shapeIds ?? [];
+    // Første figur i gruppen som har en egen editor vinner. Rekkefølgen i
+    // shapeIds avgjør, ikke figurtypen — ellers ville en plantegning alltid
+    // stukket av med dobbeltklikket i en gruppe som også har en tegning.
     for (const id of shapeIds) {
       const shape = store.project.shapes.find(s => s.id === id);
       if (shape?.kind === 'sketch') {
         store.requestEditSketch(id);
+        return;
+      }
+      if (shape?.kind === 'scribble') {
+        store.requestEditScribble(id);
         return;
       }
     }
@@ -513,6 +607,15 @@
     // Kun venstre-knapp eller touch
     if (e.button !== undefined && e.button !== 0) return;
     if (e.target !== renderer.domElement) return;
+
+    // Griper brukeren i et gizmo-håndtak, er det TransformControls som skal ha
+    // draget. Gizmoen ligger i `scene`, ikke i `shapeRoot`, så raycasten under
+    // treffer den aldri — uten denne sjekken leste vi «ingen treff» og startet
+    // rubber-band-markeringen oppå flyttingen, så man fikk begge deler.
+    // `axis` settes av TransformControls' egen pointerdown, som kjører før
+    // denne (den kobles på i setupScene, før lytteren her).
+    const gizmo = transformControls as unknown as { dragging?: boolean; axis?: string | null };
+    if (gizmo?.dragging || gizmo?.axis) return;
 
     const rect = renderer.domElement.getBoundingClientRect();
     const ndc = new THREE.Vector2(
@@ -1513,6 +1616,29 @@
 
   function handleKeyDown(e: KeyboardEvent) {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+    if (e.key === 'Escape' && viewsMenuOpen) {
+      viewsMenuOpen = false;
+      return;
+    }
+    // Visnings-tastene skal ikke fyre mens en modal eier tastaturet.
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && !store.shortcutsOpen && !document.querySelector('.modal-backdrop')) {
+      const view = STANDARD_VIEWS.find((v) => v.key === e.key);
+      if (view) {
+        e.preventDefault();
+        applyStandardView(view.view);
+        return;
+      }
+      if (e.key === '0') {
+        e.preventDefault();
+        applyStandardView('home');
+        return;
+      }
+      if (e.key === 'f' || e.key === 'F') {
+        e.preventDefault();
+        fitAllInView();
+        return;
+      }
+    }
     if (e.key === 't' || e.key === 'T') {
       setGizmoMode('translate');
     } else if (e.key === 'r' || e.key === 'R') {
@@ -1704,16 +1830,65 @@
   {/if}
 
   <div class="top-left-controls">
-    <button
-      type="button"
-      class="home-btn"
-      onclick={resetCameraView}
-      title={config.texts.sceneHomeTooltip}
-      aria-label={config.texts.sceneHomeAria}
-    >
-      <i class="fa-solid fa-house icon" aria-hidden="true"></i>
-      <span class="label">{config.texts.sceneHome}</span>
-    </button>
+    <div class="view-row">
+      <button
+        type="button"
+        class="home-btn"
+        onclick={resetCameraView}
+        title={config.texts.sceneHomeTooltip}
+        aria-label={config.texts.sceneHomeAria}
+      >
+        <i class="fa-solid fa-house icon" aria-hidden="true"></i>
+        <span class="label">{config.texts.sceneHome}</span>
+      </button>
+
+      <button
+        type="button"
+        class="home-btn"
+        onclick={fitAllInView}
+        title={interpolate(config.texts.sceneViewFitTooltip, { key: 'F' })}
+        aria-label={config.texts.sceneViewFit}
+      >
+        <i class="fa-solid fa-expand icon" aria-hidden="true"></i>
+        <span class="label">{config.texts.sceneViewFit}</span>
+      </button>
+
+      <div class="views-menu-anchor">
+        <button
+          type="button"
+          class="home-btn"
+          onclick={() => (viewsMenuOpen = !viewsMenuOpen)}
+          title={config.texts.sceneViewsTooltip}
+          aria-label={config.texts.sceneViewsTooltip}
+          aria-expanded={viewsMenuOpen}
+        >
+          <i class="fa-solid fa-cube icon" aria-hidden="true"></i>
+          <span class="label">{config.texts.sceneViewsLabel}</span>
+          <i class="fa-solid fa-chevron-down caret" aria-hidden="true"></i>
+        </button>
+        {#if viewsMenuOpen}
+          <!-- Klikk utenfor lukker menyen; selve menyen stopper klikket sitt. -->
+          <div class="views-menu" role="menu">
+            {#each STANDARD_VIEWS as v (v.view)}
+              <button
+                type="button"
+                class="view-item"
+                role="menuitem"
+                onclick={() => chooseView(v.view)}
+                title={interpolate(config.texts.sceneViewTooltip, {
+                  view: config.texts[v.labelKey],
+                  key: v.key,
+                })}
+              >
+                <i class="fa-solid {v.icon}" aria-hidden="true"></i>
+                <span>{config.texts[v.labelKey]}</span>
+                <kbd>{v.key}</kbd>
+              </button>
+            {/each}
+          </div>
+        {/if}
+      </div>
+    </div>
 
     {#if showModeBar}
       <div class="tool-panel">
@@ -1810,6 +1985,18 @@
 
   <ViewControls onOrbit={orbitCamera} onPan={panCamera} bottomInset={sceneBottomInset} />
 
+  <!-- Hurtigtaster: samme plassering som i Vektor, nede til høyre i lerretet -->
+  <button
+    type="button"
+    class="shortcuts-btn"
+    style:bottom="{12 + sceneBottomInset}px"
+    onclick={() => (store.shortcutsOpen = true)}
+    title={config.texts.shortcutsOpenHint}
+    aria-label={config.texts.shortcutsOpenHint}
+  >
+    <i class="fa-solid fa-keyboard" aria-hidden="true"></i>
+  </button>
+
   {#if store.isCompiling}
     <div class="compiling-overlay">
       <div class="compiling-box">
@@ -1833,6 +2020,24 @@
     height: 100%;
   }
   /* Felles container øverst til venstre: Hjem-knapp + (ved utvalg) modus-baren. */
+  .shortcuts-btn {
+    position: absolute;
+    right: 12px;
+    display: flex; align-items: center; justify-content: center;
+    width: 32px; height: 32px;
+    border: 1px solid var(--border-color, #e3e8f0);
+    border-radius: var(--akse-radius-sm, 8px);
+    background: var(--akse-glass, var(--card-bg, white));
+    color: var(--text-secondary, #64748b);
+    cursor: pointer; padding: 0; font-size: 14px;
+    box-shadow: var(--akse-shadow-md, 0 2px 6px rgba(15, 23, 42, 0.12));
+    transition: background 0.15s, color 0.15s;
+    z-index: 5;
+  }
+  .shortcuts-btn:hover {
+    background: var(--akse-tint, #e8f0fe);
+    color: var(--primary-color, #2563eb);
+  }
   .top-left-controls {
     position: absolute;
     top: 12px;
@@ -1881,6 +2086,57 @@
   .home-btn:hover { color: var(--primary-color, #2563eb); }
   .home-btn:active { transform: scale(0.95); }
   .home-btn .icon { font-size: 14px; line-height: 1; }
+
+  /* Hjem / Tilpass / Visninger står som én rad; verktøypanelet til høyre. */
+  .view-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .views-menu-anchor { position: relative; }
+  .home-btn .caret { font-size: 10px; opacity: 0.6; margin-left: 1px; }
+  .views-menu {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 0;
+    min-width: 170px;
+    display: flex;
+    flex-direction: column;
+    padding: 5px;
+    background: rgba(255, 255, 255, 0.92);
+    backdrop-filter: blur(12px) saturate(1.4);
+    -webkit-backdrop-filter: blur(12px) saturate(1.4);
+    border: 1px solid rgba(15, 23, 42, 0.1);
+    border-radius: var(--akse-radius-md, 12px);
+    box-shadow: var(--akse-shadow-md, 0 2px 6px rgba(0, 0, 0, 0.15));
+    z-index: 6;
+  }
+  .view-item {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 7px 9px;
+    background: none;
+    border: none;
+    border-radius: var(--akse-radius-sm, 8px);
+    cursor: pointer;
+    font-family: inherit;
+    font-size: 13px;
+    color: #334155;
+    text-align: left;
+  }
+  .view-item:hover { background: var(--akse-tint, #eef2ff); color: var(--primary-color, #2563eb); }
+  .view-item i { width: 14px; text-align: center; font-size: 13px; }
+  .view-item span { flex: 1; }
+  .view-item kbd {
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 600;
+    color: #64748b;
+    background: rgba(15, 23, 42, 0.06);
+    border-radius: 4px;
+    padding: 1px 6px;
+  }
 
   .mode-bar {
     display: flex;

@@ -26,6 +26,7 @@ export interface Shape {
   points?: number[];        // DEPRECATED — bruk `paths`. Backwards-compat.
   paths?: number[][];       // kind='scribble'
   scribbleFill?: boolean;
+  scribbleStroke?: number;  // kind='scribble': strektykkelse i mm (default 3)
   sketchData?: SketchData;  // kind='sketch'
   stlData?: string;         // kind='stl': base64 Float32Array, unit-bbox-normaliserte
                             // trekant-vertekser i Three.js-rom (Y-opp). Skaleres av `size`.

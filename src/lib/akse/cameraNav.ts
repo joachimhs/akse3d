@@ -66,3 +66,91 @@ export function panInScreenPlane(
   camera.position.add(delta);
   controls.target.add(delta);
 }
+
+// ── Standardvisninger og «Tilpass» ──────────────────────────────────────────
+// Scenen er Y-opp (three), mens brukerens figurer er Z-opp: three (x, y, z) =
+// bruker (x, z, −y). Retningene under er derfor i three-rom, men navngitt slik
+// brukeren ser det — «forfra» er den veien kameraet står ved oppstart.
+
+export type StandardView = 'home' | 'top' | 'front' | 'back' | 'right' | 'left';
+
+/**
+ * Retningen fra målet ut til kameraet, per visning.
+ *
+ * «Ovenfra» har en bitteliten helling bakover: står kameraet nøyaktig i polen,
+ * er azimut udefinert, og OrbitControls spretter til en vilkårlig vinkel første
+ * gang brukeren drar.
+ */
+export const VIEW_DIRECTIONS: Record<StandardView, readonly [number, number, number]> = {
+  home: [0, 170, 280],
+  top: [0, 1, 0.02],
+  front: [0, 0, 1],
+  back: [0, 0, -1],
+  right: [1, 0, 0],
+  left: [-1, 0, 0],
+};
+
+/** Litt luft rundt modellen, så den ikke klistrer seg til kanten av lerretet. */
+const FIT_MARGIN = 1.18;
+
+/**
+ * Avstanden som skal til for at en kule med radius `radius` får plass i bildet.
+ * Både høyde og bredde må holde — på et bredt vindu er høyden det trange, på et
+ * smalt er det bredden.
+ */
+export function fitDistance(radius: number, fovDeg: number, aspect: number): number {
+  const r = Math.max(radius, 0.001);
+  const vFov = THREE.MathUtils.degToRad(fovDeg);
+  const safeAspect = Math.max(aspect, 0.001);
+  const hFov = 2 * Math.atan(Math.tan(vFov / 2) * safeAspect);
+  const distV = r / Math.sin(vFov / 2);
+  const distH = r / Math.sin(hFov / 2);
+  return Math.max(distV, distH) * FIT_MARGIN;
+}
+
+/**
+ * Hvor kameraet skal stå for å se `box` fra `view`.
+ *
+ * `view: 'home'`-retningen er startvinkelen; alle visningene zoomer samtidig ut
+ * til hele boksen er synlig, slik at «ovenfra» på en liten figur ikke lander
+ * like langt unna som «ovenfra» på en full arbeidsplate.
+ */
+export function cameraForView(
+  view: StandardView,
+  box: THREE.Box3,
+  fovDeg: number,
+  aspect: number,
+): { position: THREE.Vector3; target: THREE.Vector3 } {
+  const sphere = box.getBoundingSphere(new THREE.Sphere());
+  const dir = new THREE.Vector3(...VIEW_DIRECTIONS[view]).normalize();
+  const distance = fitDistance(sphere.radius, fovDeg, aspect);
+  return {
+    target: sphere.center.clone(),
+    position: sphere.center.clone().add(dir.multiplyScalar(distance)),
+  };
+}
+
+/**
+ * Som cameraForView, men beholder vinkelen kameraet alt står i — «Tilpass»
+ * skal zoome ut, ikke snu scenen rundt mens brukeren ser på.
+ */
+export function cameraForFit(
+  currentPosition: THREE.Vector3,
+  currentTarget: THREE.Vector3,
+  box: THREE.Box3,
+  fovDeg: number,
+  aspect: number,
+): { position: THREE.Vector3; target: THREE.Vector3 } {
+  const sphere = box.getBoundingSphere(new THREE.Sphere());
+  const offset = currentPosition.clone().sub(currentTarget);
+  // Står kameraet (nesten) oppi målet, finnes det ingen retning å beholde.
+  const dir =
+    offset.lengthSq() > 1e-6
+      ? offset.normalize()
+      : new THREE.Vector3(...VIEW_DIRECTIONS.home).normalize();
+  const distance = fitDistance(sphere.radius, fovDeg, aspect);
+  return {
+    target: sphere.center.clone(),
+    position: sphere.center.clone().add(dir.multiplyScalar(distance)),
+  };
+}

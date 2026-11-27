@@ -397,4 +397,24 @@
   .align-grid button:hover { background: var(--akse-tint, #e8f0fe); color: var(--primary-color, #2563eb); }
   hr { border: none; border-top: 1px solid var(--border-color, #e5e7eb); }
   .height { font-size: 12px; }
+
+  /* Lav skjermhøyde: feltene står tettere, så alle de redigerbare
+     egenskapene får plass uten å måtte scrolle. Rene tetthetsjusteringer —
+     ingen felter skjules. */
+  @media (max-height: 900px) {
+    .panel { padding: 8px; gap: 7px; }
+    .grid { gap: 6px; }
+    label { font-size: 11px; }
+    input[type="number"] { padding: 4px 7px; font-size: 13px; }
+    .step { width: 28px; height: 28px; font-size: 16px; }
+    fieldset.mode { padding: 4px 8px 6px; gap: 10px; }
+    fieldset legend { font-size: 11px; }
+    fieldset label { font-size: 12px; }
+    .preset-btn { padding: 4px; font-size: 13px; }
+    .presets { gap: 3px; }
+    .presets-label, .presets-row { font-size: 11px; }
+    .align-grid button { padding: 5px; font-size: 14px; }
+    .grouped-hint { margin-top: 2px; padding: 4px 7px; }
+    .height { font-size: 11px; }
+  }
 </style>

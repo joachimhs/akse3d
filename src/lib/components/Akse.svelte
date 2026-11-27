@@ -9,6 +9,8 @@
   import TransformPanel from './TransformPanel.svelte';
   import TopBar from './TopBar.svelte';
   import AkseNewProjectModal from './AkseNewProjectModal.svelte';
+  import AkseRestoreDraftModal from './AkseRestoreDraftModal.svelte';
+  import AkseShortcutsModal from './AkseShortcutsModal.svelte';
   import AkseGuideRunner from './AkseGuideRunner.svelte';
   import type { AkseGuide } from '$lib/guide';
   import type { AkseProject } from '$lib/models';
@@ -17,6 +19,19 @@
   import { setAkseConfig, type AkseStoragePort, type AkseSession } from '$lib/config';
   import { detectBrowserStorage, type StorageCapabilities } from '$lib/capabilities';
   import { resolveTexts, type AkseTexts, type AkseLocale } from '$lib/texts';
+  import {
+    cancelDraftSave,
+    clearDraft,
+    draftFromProject,
+    flushDraftSave,
+    listDrafts,
+    loadDraft,
+    projectFromDraft,
+    resumeDraftSaves,
+    scheduleDraftSave,
+    suspendDraftSaves,
+    type AkseDraft,
+  } from '$lib/akse/localDraft';
 
   let {
     storage,
@@ -138,6 +153,146 @@
     if (id && onProjectIdChange) onProjectIdChange(id);
   });
 
+  // ── Lokal sikkerhetskopi (localDraft) ──────────────────────────────────────
+  // Skriving er av til kladde-spørsmålet er avklart: ellers rekker det tomme
+  // prosjektet som ligger i scenen ved oppstart å overskrive kladden.
+  suspendDraftSaves();
+
+  let draftOffer = $state<AkseDraft | null>(null);
+  /** Alderen på versjonen i skyen, når prosjektet finnes der. */
+  let draftSavedAt = $state<number | null>(null);
+  /** Prosjekt-id-er vi har sett etter kladd for — hver id spørres om maks én gang. */
+  const draftCheckedIds = new Set<string>();
+  /** Første sjekk i økten: bare da tilbyr vi en kladd fra et annet prosjekt. */
+  let firstDraftCheck = true;
+  /** True til første sjekk er ferdig — holder autolagre-spørsmålet unna imens. */
+  let draftCheckPending = $state(true);
+
+  /** Det som er verdt å gjenopprette. Datoer og id-er sier ingenting om arbeidet. */
+  function recoverableContent(p: { name?: string; shapes?: unknown[] } | null): string {
+    if (!p) return '';
+    return JSON.stringify({ name: p.name ?? '', shapes: p.shapes ?? [] });
+  }
+
+  /** Hvor fersk en kladd fra et *annet* prosjekt må være for å bli tilbudt. */
+  const ANNET_PROSJEKT_MAKS_ALDER_MS = 1000 * 60 * 60 * 24;
+
+  /**
+   * Kladden som skal tilbys for prosjektet som er åpent — eller null.
+   *
+   * Prosjektets egen kladd først; den tilbys så lenge den finnes. Er prosjektet
+   * tomt og uten egen kladd, og dette er starten på økten, tilbyr vi den nyeste
+   * kladden som finnes: den som mistet arbeidet sitt kommer som regel tilbake
+   * til et blankt Akse, ikke til samme adresse. Men bare fra det siste døgnet —
+   * «fortsett der du slapp» om noe fra forrige uke er ikke et tilbud, det er mas.
+   */
+  function findDraft(projectId: string, isBlank: boolean, erFørsteSjekk: boolean): AkseDraft | null {
+    const own = loadDraft(projectId);
+    if (own) return own;
+    if (!isBlank || !erFørsteSjekk) return null;
+    const nyeste = listDrafts()[0];
+    if (!nyeste) return null;
+    if (Date.now() - nyeste.savedAt > ANNET_PROSJEKT_MAKS_ALDER_MS) return null;
+    return loadDraft(nyeste.projectId);
+  }
+
+  $effect(() => {
+    const project = store.project;
+    const id = project?.id;
+    if (!id || draftCheckedIds.has(id)) return;
+    draftCheckedIds.add(id);
+
+    const wasFirst = firstDraftCheck;
+    firstDraftCheck = false;
+    const done = () => {
+      if (wasFirst) draftCheckPending = false;
+      resumeDraftSaves();
+    };
+
+    // Et delt prosjekt fra en annen bruker er ikke vårt å gjenopprette i.
+    if (store.readOnly) {
+      done();
+      return;
+    }
+
+    const draft = findDraft(id, (project.shapes?.length ?? 0) === 0, wasFirst);
+    if (!draft) {
+      done();
+      return;
+    }
+    // Er kladden den samme modellen som allerede ligger her, er det ingenting
+    // å spørre om — typisk når prosjektet ble lagret før fanen ble lukket.
+    if (recoverableContent(projectFromDraft(draft)) === recoverableContent(project as any)) {
+      done();
+      return;
+    }
+
+    draftSavedAt =
+      initialProject && initialProject.id === id && initialProject.lastUsedDate
+        ? new Date(initialProject.lastUsedDate).getTime()
+        : null;
+    draftOffer = draft;
+    if (wasFirst) draftCheckPending = false;
+    // Merk: resumeDraftSaves() først når brukeren har svart (se handlerne under).
+  });
+
+  function restoreDraft() {
+    const draft = draftOffer;
+    draftOffer = null;
+    if (!draft) return;
+    const restored = projectFromDraft(draft);
+    if (restored) {
+      const user = session.user ?? 'anonymous';
+      // Kladden kan være fra et prosjekt som alt finnes i skyen — da skal
+      // Lagre fortsatt oppdatere det, ikke opprette et nytt.
+      const inCloud = !!initialProject && initialProject.id === restored.id;
+      draftCheckedIds.add(restored.id);
+      store.init({ ...restored, user }, user, false, inCloud);
+    }
+    resumeDraftSaves();
+  }
+
+  function discardDraft() {
+    const draft = draftOffer;
+    draftOffer = null;
+    if (draft) clearDraft(draft.projectId);
+    resumeDraftSaves();
+  }
+
+  /** Lukk uten å svare: kladden blir liggende, og tilbys igjen neste gang. */
+  function dismissDraft() {
+    draftOffer = null;
+    resumeDraftSaves();
+  }
+
+  // Skriv kladd ved hver endring i modellen. Debouncet i localDraft, så en
+  // serie raske endringer bare gir én skriving.
+  $effect(() => {
+    const project = store.project;
+    // Les feltene som er verdt å ta vare på, så effekten kjører når de endres.
+    void project?.shapes;
+    void project?.name;
+    if (store.readOnly || draftOffer) return;
+    scheduleDraftSave(() => draftFromProject($state.snapshot(store.project)));
+  });
+
+  onMount(() => {
+    // En fane som lukkes rekker ikke den debouncede skrivingen. Begge hendelsene
+    // trengs: beforeunload dekker lukking, visibilitychange dekker iPad og
+    // faner som legges i bakgrunnen (der beforeunload ikke er til å stole på).
+    const flush = () => flushDraftSave();
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flushDraftSave();
+    };
+    window.addEventListener('beforeunload', flush);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('beforeunload', flush);
+      document.removeEventListener('visibilitychange', onVisibility);
+      cancelDraftSave();
+    };
+  });
+
   // Autolagre-spørsmål ved app-start: vises maks én gang per mount, kun når
   // Akse startet med et blankt prosjekt og sky-lagring er skrivbar. $effect
   // (ikke onMount) fordi session kan bli autentisert asynkront i host-apper.
@@ -151,6 +306,9 @@
       return;
     }
     if (autosavePromptDone) return;
+    // Kladde-spørsmålet går først — to dialoger oppå hverandre ved oppstart
+    // ville vært umulig å forstå.
+    if (draftCheckPending || draftOffer) return;
     if (!capabilities.cloud.available || !capabilities.cloud.canWrite) return;
     if (store.readOnly || store.isInCloud) return;
     autosavePromptDone = true;
@@ -222,6 +380,11 @@
     } else if (meta && e.shiftKey && e.key.toLowerCase() === 'z') {
       e.preventDefault();
       store.redo();
+    } else if (e.key === '?') {
+      // Samme tast som i Vektor. Modalen lukker seg selv med ? og Esc — denne
+      // handleren trekker seg når en .modal-backdrop finnes.
+      e.preventDefault();
+      store.shortcutsOpen = true;
     } else if (e.key === 'h' || e.key === 'H') {
       const sel = store.selectedShapes();
       if (sel.length > 0) {
@@ -322,8 +485,20 @@
       <AkseGuideRunner {guide} onClose={() => onGuideClose?.()} />
     {/key}
   {/if}
+  {#if draftOffer}
+    <AkseRestoreDraftModal
+      draft={draftOffer}
+      savedAt={draftSavedAt}
+      onRestore={restoreDraft}
+      onDiscard={discardDraft}
+      onClose={dismissDraft}
+    />
+  {/if}
   {#if showAutosavePrompt}
     <AkseNewProjectModal mode="app-start" onClose={() => (showAutosavePrompt = false)} />
+  {/if}
+  {#if store.shortcutsOpen}
+    <AkseShortcutsModal onClose={() => (store.shortcutsOpen = false)} />
   {/if}
 </div>
 

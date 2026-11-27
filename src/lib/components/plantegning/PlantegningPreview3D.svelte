@@ -165,7 +165,10 @@
     position: relative;
     width: 100%;
     aspect-ratio: 1 / 1;
-    flex: 0 0 auto;
+    /* Kan krympe hvis kolonnen er trang — før gikk den aldri under kvadratet
+       og spiste all plassen egenskapspanelet trengte. */
+    flex: 0 1 auto;
+    min-height: 100px;
     border: 1px solid var(--border-color, #e3e8f0);
     border-radius: var(--akse-radius-md, 12px);
     overflow: hidden;
@@ -199,6 +202,15 @@
     .preview3d {
       max-width: 360px;
       align-self: center;
+    }
+  }
+  /* Lav skjermhøyde: en lav, bred rute i stedet for et kvadrat. Modellen
+     roterer fortsatt, og egenskapspanelet får ~150 px tilbake. */
+  @media (max-height: 900px) {
+    .preview3d {
+      aspect-ratio: auto;
+      /* Gir mer tilbake jo lavere skjermen er. */
+      height: clamp(110px, 20vh, 170px);
     }
   }
 </style>

@@ -3,8 +3,31 @@
 import * as THREE from 'three';
 import polygonClipping, { type MultiPolygon } from 'polygon-clipping';
 
-const STROKE_WIDTH_MM = 3;  // tykkelse på hver strek i mm
-const SAMPLES_PER_SEGMENT = 6;  // glatthet — flere = mykere kurver, mer geometri
+/** Strektykkelse når ingen er angitt (eldre figurer har ikke feltet). */
+export const DEFAULT_SCRIBBLE_STROKE_MM = 3;
+/** Brukeren justerer tykkelsen i hele 0,2 mm — fine nok trinn for 3D-print. */
+export const SCRIBBLE_STROKE_STEP_MM = 0.2;
+export const MIN_SCRIBBLE_STROKE_MM = 0.4;
+export const MAX_SCRIBBLE_STROKE_MM = 10;
+
+/** Klem til gyldig område og nærmeste 0,2 mm. */
+export function normalizeScribbleStroke(mm: number | undefined): number {
+  if (mm === undefined || !Number.isFinite(mm)) return DEFAULT_SCRIBBLE_STROKE_MM;
+  // 0,2 mm er 1/5. Å gå via heltall unngår float-støyen i mm/0.2 — 3.1/0.2
+  // gir 15.4999…, som ville rundet ned til 3,0 i stedet for opp til 3,2.
+  const trinn = Math.round(mm * 5) / 5;
+  const klemt = Math.min(MAX_SCRIBBLE_STROKE_MM, Math.max(MIN_SCRIBBLE_STROKE_MM, trinn));
+  return Math.round(klemt * 10) / 10;
+}
+
+// Glatthet. Punktene er allerede tynnet til ~0,75 mm fra hverandre i editoren,
+// så CatmullRom-kurven mellom dem er nesten rett. Målt: 2 i stedet for 6 gir en
+// tredjedel så mye geometri og et maksimalt avvik på 0,022 mm — en størrelsesorden
+// under hva en 0,4 mm dyse kan skrive ut.
+const SAMPLES_PER_SEGMENT = 2;
+// Tak for én strek. En svært lang krusedull skal ikke kunne sprenge
+// geometri-budsjettet på en gammel maskin.
+const MAX_SAMPLES_PER_STROKE = 600;
 
 /**
  * Bygg en 3D-geometri fra én eller flere streker.
@@ -19,15 +42,17 @@ const SAMPLES_PER_SEGMENT = 6;  // glatthet — flere = mykere kurver, mer geome
 export function buildScribbleGeometryFromPaths(
   paths: number[][],
   size: [number, number, number],
+  strokeMm?: number,
 ): THREE.BufferGeometry | null {
   if (!paths || paths.length === 0) return null;
 
   const extrudeHeight = size[2];
+  const stroke = normalizeScribbleStroke(strokeMm);
   const parts: THREE.BufferGeometry[] = [];
 
   for (const path of paths) {
     if (path.length < 4) continue;
-    const geom = buildSmoothStrokeGeometry(path, extrudeHeight);
+    const geom = buildSmoothStrokeGeometry(path, extrudeHeight, stroke);
     if (geom) parts.push(geom);
   }
 
@@ -65,7 +90,11 @@ export function buildScribbleGeometryFromPaths(
  * Bygg én glatt strek-geometri (offset-polygon ekstrudert).
  * Punktene er flat [x0,y0,x1,y1,...] i bruker-XY-rom (mm).
  */
-function buildSmoothStrokeGeometry(points: number[], extrudeHeight: number): THREE.BufferGeometry | null {
+function buildSmoothStrokeGeometry(
+  points: number[],
+  extrudeHeight: number,
+  strokeMm: number,
+): THREE.BufferGeometry | null {
   // Konverter til 2D-vektorer i bruker-rom
   const original: THREE.Vector2[] = [];
   for (let i = 0; i < points.length; i += 2) {
@@ -78,7 +107,10 @@ function buildSmoothStrokeGeometry(points: number[], extrudeHeight: number): THR
     // Bruk CatmullRomCurve3 i 2D (Z=0)
     const points3D = original.map((p) => new THREE.Vector3(p.x, p.y, 0));
     const curve = new THREE.CatmullRomCurve3(points3D, false, 'centripetal');
-    const numSamples = Math.max(8, (original.length - 1) * SAMPLES_PER_SEGMENT);
+    const numSamples = Math.min(
+      MAX_SAMPLES_PER_STROKE,
+      Math.max(8, (original.length - 1) * SAMPLES_PER_SEGMENT),
+    );
     const samples = curve.getPoints(numSamples);
     smooth = samples.map((p) => new THREE.Vector2(p.x, p.y));
   } else {
@@ -88,7 +120,7 @@ function buildSmoothStrokeGeometry(points: number[], extrudeHeight: number): THR
   if (smooth.length < 2) return null;
 
   // Bygg offset-polygon (venstre + høyre kanter)
-  const halfWidth = STROKE_WIDTH_MM / 2;
+  const halfWidth = strokeMm / 2;
   const left: THREE.Vector2[] = [];
   const right: THREE.Vector2[] = [];
 
@@ -226,9 +258,10 @@ export function buildScribbleFilledGeometryFromPaths(
 export function buildScribbleGeometry(
   points: number[],
   size: [number, number, number],
+  strokeMm?: number,
 ): THREE.BufferGeometry | null {
   if (!points || points.length < 4) return null;
-  return buildScribbleGeometryFromPaths([points], size);
+  return buildScribbleGeometryFromPaths([points], size, strokeMm);
 }
 
 /**
