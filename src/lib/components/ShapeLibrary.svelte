@@ -25,13 +25,13 @@
     icon?: string;        // FontAwesome class (uten "fa-solid")
     iconStyle?: string;   // ekstra inline-stil (rotasjon osv.)
     svg?: string;         // inline-SVG-innhold (viewBox 0 0 64 64)
-    hotkey?: string;      // tastatursnarvei (stor bokstav); understrekes i label
+    hotkey?: string;      // tastatursnarvei (stor bokstav); vises som brikke på knappen
   };
 
   // T er reservert av scene-snarveiene, så ingen av disse kan få forbokstaven
-  // sin. Bokstavene under finnes i både den norske og den engelske teksten
-  // (TeGning/DrawinG, PLantegning/BLueprint, TEkst/TExt), så understrekingen
-  // i knappen lærer bort riktig tast på begge språk.
+  // sin. Tasten vises som egen brikke på knappen — samme form som i
+  // Plantegning og i visnings-menyen — så den trenger ikke finnes i selve
+  // ordet, og fungerer likt på norsk og engelsk.
   const drawingTools: Figure[] = [
     { kind: 'scribble', labelKey: 'shapeDrawing', icon: 'fa-pencil',            hotkey: 'G' },
     { kind: 'sketch',   labelKey: 'shapeSketch',  icon: 'fa-drafting-compass',  hotkey: 'L' },
@@ -50,10 +50,10 @@
     torus: '<path class="f-mid" fill-rule="evenodd" d="M32 10a22 22 0 1 0 0 44 22 22 0 0 0 0-44Zm0 13a9 9 0 1 1 0 18 9 9 0 0 1 0-18Z"/>',
   };
 
-  // Hotkeys: K/S er opptatt av forbokstav-kollisjoner (Kube/Kule/Kjegle/Kile,
-  // Sylinder/Smultring) — bruk en distinkt bokstav fra hvert ord, understreket i label.
+  // Hotkeys: forbokstavene kolliderer (Kube/Kule/Kjegle/Kile,
+  // Sylinder/Smultring), så hver figur har fått en distinkt bokstav.
   // Opptatt ellers: T og R av scene-snarveiene (flytt/roter gizmo), H av
-  // solid/hull, og G/L/E av tegneverktøyene over.
+  // solid/hull, F og 0–4 av visningene, og G/L/E av tegneverktøyene over.
   const primitives: Figure[] = [
     { kind: 'box',      labelKey: 'shapeBox',      svg: shapeSvgs.box,      hotkey: 'K' },
     { kind: 'cylinder', labelKey: 'shapeCylinder',  svg: shapeSvgs.cylinder, hotkey: 'S' },
@@ -63,14 +63,6 @@
     { kind: 'wedge',    labelKey: 'shapeWedge',     svg: shapeSvgs.wedge,    hotkey: 'I' },
     { kind: 'torus',    labelKey: 'shapeTorus',     svg: shapeSvgs.torus,    hotkey: 'M' },
   ];
-
-  /** Del label i [før, hotkey-bokstav, etter] for understreking. */
-  function splitLabel(label: string, hotkey?: string): [string, string, string] {
-    if (!hotkey) return [label, '', ''];
-    const idx = label.toUpperCase().indexOf(hotkey);
-    if (idx === -1) return [label, '', ''];
-    return [label.slice(0, idx), label[idx], label.slice(idx + 1)];
-  }
 
   function handleHotkey(e: KeyboardEvent) {
     if (store.readOnly) return;
@@ -277,7 +269,6 @@
   <h3 class="property-label">{config.texts.shapeDrawingToolsHeading}</h3>
   <div class="figure-grid">
     {#each drawingTools as fig (fig.kind)}
-      {@const [pre, hot, post] = splitLabel(config.texts[fig.labelKey], fig.hotkey)}
       <button
         type="button"
         class="figure-btn"
@@ -286,14 +277,13 @@
         disabled={store.readOnly}
         title={fig.hotkey ? interpolate(config.texts.shapeWithHotkey, { label: config.texts[fig.labelKey], hotkey: fig.hotkey }) : config.texts[fig.labelKey]}
       >
+        {#if fig.hotkey}<kbd class="hotkey">{fig.hotkey}</kbd>{/if}
         {#if fig.svg}
           <svg class="icon shape-icon" viewBox="0 0 64 64" aria-hidden="true">{@html fig.svg}</svg>
         {:else if fig.icon}
           <i class="fa-solid {fig.icon} icon" style={fig.iconStyle ?? ''}></i>
         {/if}
-        <span class="label">
-          {#if hot}{pre}<span class="hotkey-letter">{hot}</span>{post}{:else}{config.texts[fig.labelKey]}{/if}
-        </span>
+        <span class="label">{config.texts[fig.labelKey]}</span>
       </button>
     {/each}
   </div>
@@ -301,7 +291,6 @@
   <h3 class="property-label">{config.texts.shapePrimitivesHeading}</h3>
   <div class="figure-grid">
     {#each primitives as fig (fig.kind)}
-      {@const [pre, hot, post] = splitLabel(config.texts[fig.labelKey], fig.hotkey)}
       <button
         type="button"
         class="figure-btn"
@@ -310,14 +299,13 @@
         disabled={store.readOnly}
         title={fig.hotkey ? interpolate(config.texts.shapeWithHotkey, { label: config.texts[fig.labelKey], hotkey: fig.hotkey }) : config.texts[fig.labelKey]}
       >
+        {#if fig.hotkey}<kbd class="hotkey">{fig.hotkey}</kbd>{/if}
         {#if fig.svg}
           <svg class="icon shape-icon" viewBox="0 0 64 64" aria-hidden="true">{@html fig.svg}</svg>
         {:else if fig.icon}
           <i class="fa-solid {fig.icon} icon" style={fig.iconStyle ?? ''}></i>
         {/if}
-        <span class="label">
-          {#if hot}{pre}<span class="hotkey-letter">{hot}</span>{post}{:else}{config.texts[fig.labelKey]}{/if}
-        </span>
+        <span class="label">{config.texts[fig.labelKey]}</span>
       </button>
     {/each}
   </div>
@@ -424,6 +412,7 @@
     gap: 7px;
   }
   .figure-btn {
+    position: relative;  /* anker for hurtigtast-brikken */
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -482,10 +471,33 @@
     font-size: 0.7rem;
     color: var(--text-secondary);
   }
-  .hotkey-letter {
-    text-decoration: underline;
-    text-underline-offset: 2px;
+  /* Hurtigtast-brikke, samme form som i Plantegning og i visnings-menyen.
+     Ligger i hjørnet av knappen i stedet for i en egen kolonne, siden
+     figurknappene er ruter med ikonet øverst. */
+  .hotkey {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    font-family: inherit;
+    font-size: 10px;
     font-weight: 600;
+    line-height: 1;
+    color: var(--text-secondary, #6b7280);
+    background: var(--card-bg, #fff);
+    border: 1px solid var(--border-color, #e2e8f0);
+    border-radius: 4px;
+    padding: 2px 4px;
+    min-width: 14px;
+    text-align: center;
+  }
+  .figure-btn:hover:not(:disabled) .hotkey {
+    color: var(--primary-color, #2563eb);
+    border-color: var(--akse-ring, var(--primary-color, #2563eb));
+  }
+  .figure-btn.active .hotkey {
+    color: #fff;
+    background: rgba(255, 255, 255, 0.2);
+    border-color: rgba(255, 255, 255, 0.45);
   }
   .figure-btn:hover:not(:disabled) .label {
     color: var(--primary-color);

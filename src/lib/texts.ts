@@ -241,6 +241,9 @@ export interface AkseTexts {
   plantegningUngroupToResize: string;
   plantegningGroupedHint: string;
   plantegningRotation: string;
+  plantegningRotateWidget: string;      // aria-label på rotasjons-widgeten
+  plantegningRotateStepCCW: string;     // '...{deg}...'
+  plantegningRotateStepCW: string;      // '...{deg}...'
   plantegningPresetTriangles: string;
   plantegningTriangleEquilateral: string;
   plantegningTriangleRightLeft: string;
@@ -368,6 +371,17 @@ export interface AkseTexts {
   draftRestoredToast: string;
 
   // ── Standardvisninger (SceneCanvas) ───────────────────────────────────────
+  sceneSnapFaces: string;             // etikett på flate-snap-pillen
+  sceneSnapFacesTooltip: string;
+  sceneMeasure: string;               // etikett på måleverktøy-knappen
+  sceneMeasureTooltip: string;        // '...{key}...'
+  sceneMeasureHint: string;           // forklaring mens verktøyet er på
+  sceneMeasureClear: string;
+  shortcutsSectionMeasure: string;
+  shortcutsMeasureToggle: string;
+  shortcutsMeasureClear: string;
+  shortcutsSnapOff: string;
+  shortcutsKeyAlt: string;
   sceneViewsLabel: string;            // overskrift i visnings-menyen
   sceneViewsTooltip: string;          // title på knappen som åpner menyen
   sceneViewFit: string;
@@ -379,6 +393,7 @@ export interface AkseTexts {
   sceneViewBack: string;
   sceneViewTooltip: string;           // '...{view}...{key}...'
   shortcutsSectionView: string;
+  shortcutsSectionDrawing: string;
   shortcutsViewFit: string;
   shortcutsViewHome: string;
   shortcutsViewStandard: string;
@@ -626,6 +641,9 @@ export const NB_TEXTS: AkseTexts = {
   plantegningUngroupToResize: 'Avgrupper først for å endre størrelse',
   plantegningGroupedHint: 'I gruppe — avgrupper for å endre størrelse',
   plantegningRotation: 'Rotasjon (°)',
+  plantegningRotateWidget: 'Roter de valgte figurene',
+  plantegningRotateStepCCW: 'Roter {deg}° mot klokka',
+  plantegningRotateStepCW: 'Roter {deg}° med klokka',
   plantegningPresetTriangles: 'Standardtrekanter',
   plantegningTriangleEquilateral: 'Likesidet (60-60-60)',
   plantegningTriangleRightLeft: 'Rettvinklet venstre',
@@ -743,6 +761,17 @@ export const NB_TEXTS: AkseTexts = {
   draftAgeDays: '{count} dager siden',
   draftRestoredToast: 'Arbeidet er hentet tilbake',
 
+  sceneSnapFaces: 'Flater',
+  sceneSnapFacesTooltip: 'Fest figuren mot flatene på de andre figurene når du drar. Hold Alt for å slå det av et øyeblikk.',
+  sceneMeasure: 'Mål',
+  sceneMeasureTooltip: 'Mål avstand — klikk to punkter ({key})',
+  sceneMeasureHint: 'Klikk to punkter for å måle. Punktene fester seg til hjørner og kanter.',
+  sceneMeasureClear: 'Tøm målene',
+  shortcutsSectionMeasure: 'Måling og snapping',
+  shortcutsMeasureToggle: 'Måleverktøy av og på',
+  shortcutsMeasureClear: 'Avbryt målingen — og lukk verktøyet',
+  shortcutsSnapOff: 'Hold inne for å dra uten at figuren fester seg',
+  shortcutsKeyAlt: 'Alt',
   sceneViewsLabel: 'Visninger',
   sceneViewsTooltip: 'Velg standardvisning',
   sceneViewFit: 'Tilpass',
@@ -754,6 +783,7 @@ export const NB_TEXTS: AkseTexts = {
   sceneViewBack: 'Bakfra',
   sceneViewTooltip: '{view} — hurtigtast {key}',
   shortcutsSectionView: 'Visning',
+  shortcutsSectionDrawing: 'Inne i Tegning',
   shortcutsViewFit: 'Tilpass — zoom til hele modellen',
   shortcutsViewHome: 'Hjem — tilbake til startvinkelen',
   shortcutsViewStandard: 'Ovenfra / forfra / fra høyre / fra venstre',
@@ -997,6 +1027,9 @@ export const EN_TEXTS: AkseTexts = {
   plantegningUngroupToResize: 'Ungroup first to change the size',
   plantegningGroupedHint: 'In a group — ungroup to change the size',
   plantegningRotation: 'Rotation (°)',
+  plantegningRotateWidget: 'Rotate the selected shapes',
+  plantegningRotateStepCCW: 'Rotate {deg}° counter-clockwise',
+  plantegningRotateStepCW: 'Rotate {deg}° clockwise',
   plantegningPresetTriangles: 'Standard triangles',
   plantegningTriangleEquilateral: 'Equilateral (60-60-60)',
   plantegningTriangleRightLeft: 'Right-angled left',
@@ -1114,6 +1147,17 @@ export const EN_TEXTS: AkseTexts = {
   draftAgeDays: '{count} days ago',
   draftRestoredToast: 'Your work is back',
 
+  sceneSnapFaces: 'Faces',
+  sceneSnapFacesTooltip: 'Snap the shape against the faces of the other shapes as you drag. Hold Alt to turn it off for a moment.',
+  sceneMeasure: 'Measure',
+  sceneMeasureTooltip: 'Measure distance — click two points ({key})',
+  sceneMeasureHint: 'Click two points to measure. The points snap to corners and edges.',
+  sceneMeasureClear: 'Clear measurements',
+  shortcutsSectionMeasure: 'Measuring and snapping',
+  shortcutsMeasureToggle: 'Turn the measuring tool on and off',
+  shortcutsMeasureClear: 'Cancel the measurement — and close the tool',
+  shortcutsSnapOff: 'Hold to drag without snapping',
+  shortcutsKeyAlt: 'Alt',
   sceneViewsLabel: 'Views',
   sceneViewsTooltip: 'Pick a standard view',
   sceneViewFit: 'Fit',
@@ -1125,6 +1169,7 @@ export const EN_TEXTS: AkseTexts = {
   sceneViewBack: 'Back',
   sceneViewTooltip: '{view} — shortcut {key}',
   shortcutsSectionView: 'View',
+  shortcutsSectionDrawing: 'Inside Drawing',
   shortcutsViewFit: 'Fit — zoom to the whole model',
   shortcutsViewHome: 'Home — back to the starting angle',
   shortcutsViewStandard: 'Top / front / right / left',

@@ -10,6 +10,7 @@
   import PlantegningResizeHandles from './PlantegningResizeHandles.svelte';
   import PlantegningMultiResizeHandles from './PlantegningMultiResizeHandles.svelte';
   import PlantegningGroupGuides from './PlantegningGroupGuides.svelte';
+  import PlantegningRotationWidget from './PlantegningRotationWidget.svelte';
 
   const store = getContext<SketchStore>('sketchStore');
   const multiSelectModeGetter = getContext<() => boolean>('multiSelectMode');
@@ -343,6 +344,8 @@
   }
 </script>
 
+<!-- Scene: svg-en pluss HTML-lag som ligger nøyaktig oppå den. -->
+<div class="canvas-stage">
 <svg
   class="canvas"
   bind:this={svgEl}
@@ -459,7 +462,19 @@
   </g>
 </svg>
 
+  <!-- Rotasjons-widget: HTML (den har en slider), lagt oppå lerretet og
+       plassert over de valgte figurene. -->
+  <PlantegningRotationWidget />
+</div>
+
 <style>
+  .canvas-stage {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+  }
   .canvas {
     width: 100%; height: 100%;
     background: white;

@@ -4,6 +4,7 @@
 import type { SketchData, SketchFigure, SketchFigureKind } from './sketchTypes';
 import { DEFAULT_EXTRUDE_HEIGHT_MM } from './sketchTypes';
 import { uniformScalePatches, type Point } from './scaleFigures';
+import { rotatePatches } from './rotateFigures';
 
 let uuidCounter = 0;
 function uuid(): string {
@@ -57,7 +58,13 @@ export class SketchStore {
   // --- Snapshot/undo helpers ---
 
   private snapshot(): void {
-    this.undoStack.push(this.toSketchData());
+    // Hopp over når ingenting har endret seg siden forrige snapshot. Uten
+    // dette gir et klikk som ikke flytter noe (eller et fokus på en slider
+    // man likevel ikke drar i) et angre-steg som ser ut til å gjøre ingenting.
+    const nå = this.toSketchData();
+    const forrige = this.undoStack[this.undoStack.length - 1];
+    if (forrige && JSON.stringify(forrige) === JSON.stringify(nå)) return;
+    this.undoStack.push(nå);
     if (this.undoStack.length > this.MAX_UNDO) this.undoStack.shift();
     this.redoStack = [];
   }
@@ -144,6 +151,36 @@ export class SketchStore {
     this.figures = this.figures.map(f => {
       const patch = patches.get(f.id);
       return patch ? { ...f, ...patch } : f;
+    });
+  }
+
+  /**
+   * Drei de valgte figurene `deltaDeg` grader om `pivot`, i ett steg.
+   * Brukes av knappene som dreier et fast antall grader.
+   */
+  rotateSelected(deltaDeg: number, pivot: Point): void {
+    const selected = this.figures.filter(f => this.selectedIds.has(f.id));
+    if (selected.length === 0 || !deltaDeg) return;
+    this.snapshot();
+    this.applyRotation(selected, deltaDeg, pivot);
+  }
+
+  /**
+   * Live-variant under dragning av rotasjons-slideren: regner alltid fra
+   * figurene slik de var da dragingen startet, så en lang dragning ikke
+   * samler opp avrundingsfeil, og hele dragningen blir ett angre-steg.
+   */
+  rotateSelectedLive(from: SketchFigure[], deltaDeg: number, pivot: Point): void {
+    if (from.length === 0) return;
+    this.applyRotation(from, deltaDeg, pivot);
+  }
+
+  private applyRotation(from: SketchFigure[], deltaDeg: number, pivot: Point): void {
+    const patches = rotatePatches(from, deltaDeg, pivot);
+    if (patches.size === 0) return;
+    this.figures = this.figures.map(f => {
+      const patch = patches.get(f.id);
+      return patch ? { ...f, ...patch, position: { ...patch.position! } } : f;
     });
   }
 

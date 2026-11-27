@@ -30,6 +30,78 @@ const SOLID_MATERIAL_DEFAULTS = {
   flatShading: false,
 };
 
+/** Fargen hull vises i når de ennå ikke er trukket fra noe. */
+const HOLE_COLOR = 0xff4444;
+
+/**
+ * Et hull som ikke er gruppert med en solid har ingenting å bli trukket fra
+ * ennå, og vises derfor som en rød «ghost».
+ *
+ * Den bygges i tre lag, fordi ett lag ikke holder: ligger hullet inne i eller
+ * bak en figur, skjuler figuren det helt — og et hull man ikke finner er
+ * umulig å plassere riktig.
+ *
+ *   kropp    skyggelagt og dybdetestet, så den ser ut som en figur når den
+ *            står fritt
+ *   røntgen  samme form uten dybdetest, svakt — hullet skinner gjennom det
+ *            som står foran
+ *   omriss   kantene uten dybdetest, så formen er tydelig uansett vinkel
+ *
+ * Alle lagene merkes `isHoleGhost` slik at STL-eksporten kan se bort fra dem:
+ * et hull er ikke materiale, og skal ikke bli en klump i utskriften.
+ */
+function makeHoleGhost(geometry: THREE.BufferGeometry): THREE.Group {
+  const group = new THREE.Group();
+  group.userData.isHoleGhost = true;
+
+  const body = new THREE.Mesh(
+    geometry,
+    new THREE.MeshStandardMaterial({
+      color: HOLE_COLOR,
+      transparent: true,
+      opacity: 0.4,
+      ...SOLID_MATERIAL_DEFAULTS,
+    }),
+  );
+  body.userData.isHoleGhost = true;
+  group.add(body);
+
+  const xray = new THREE.Mesh(
+    geometry,
+    new THREE.MeshBasicMaterial({
+      color: HOLE_COLOR,
+      transparent: true,
+      opacity: 0.16,
+      depthTest: false,
+      depthWrite: false,
+    }),
+  );
+  xray.renderOrder = 2;
+  xray.userData.isHoleGhost = true;
+  // Bare kroppen skal kunne treffes av et klikk. Røntgen-laget har samme form,
+  // og omrisset er linjer som plukkes opp innenfor en terskel rundt seg —
+  // begge ville bare gjort utvelgingen uforutsigbar.
+  xray.raycast = () => {};
+  group.add(xray);
+
+  // 30°: tar med ekte kanter (kuber, sylinderender) og lar jevne flater være.
+  const edges = new THREE.LineSegments(
+    new THREE.EdgesGeometry(geometry, 30),
+    new THREE.LineBasicMaterial({
+      color: HOLE_COLOR,
+      transparent: true,
+      opacity: 0.85,
+      depthTest: false,
+    }),
+  );
+  edges.renderOrder = 3;
+  edges.userData.isHoleGhost = true;
+  edges.raycast = () => {};
+  group.add(edges);
+
+  return group;
+}
+
 export class CsgEngine {
   private evaluator = new Evaluator();
   private cache = new Map<string, CompiledMesh>();
@@ -86,24 +158,17 @@ export class CsgEngine {
     // fra ennå, men skal ikke bli usynlige.
     if (solids.length === 0) {
       if (holes.length === 0) return { groupId, mesh: null, shapeIds };
-      const mat = new THREE.MeshStandardMaterial({
-        color: 0xff4444,
-        transparent: true,
-        opacity: 0.4,
-        ...SOLID_MATERIAL_DEFAULTS,
-      });
-      const ghosts: THREE.Mesh[] = [];
+      const ghostGroup = new THREE.Group();
+      ghostGroup.userData.isHoleGhost = true;
       for (const h of holes) {
         const brush = this.makeBrush(h);
         if (!brush) continue;
-        ghosts.push(new THREE.Mesh((brush as any).geometry.clone(), mat));
+        ghostGroup.add(makeHoleGhost((brush as any).geometry.clone()));
         (brush as any).geometry.dispose();
       }
-      if (ghosts.length === 0) return { groupId, mesh: null, shapeIds };
-      if (ghosts.length === 1) return { groupId, mesh: ghosts[0], shapeIds };
-      // Flere hull → pakk i en Group (samme cast-presedens som CSG-fallbacken under)
-      const ghostGroup = new THREE.Group();
-      for (const g of ghosts) ghostGroup.add(g);
+      if (ghostGroup.children.length === 0) return { groupId, mesh: null, shapeIds };
+      // Group castes til Mesh: CompiledMesh.mesh er typet Mesh, og resten av
+      // koden traverserer uansett.
       return { groupId, mesh: ghostGroup as unknown as THREE.Mesh, shapeIds };
     }
 
@@ -229,15 +294,17 @@ export class CsgEngine {
 
   private disposeCompiled(c: CompiledMesh): void {
     if (!c.mesh) return;
-    // c.mesh kan være en ekte Mesh ELLER en Group av mesher (hull-ghosts, CSG-fallback)
-    const targets: THREE.Mesh[] = (c.mesh as any).isGroup
-      ? ((c.mesh as unknown as THREE.Group).children.filter((ch) => (ch as any).isMesh) as THREE.Mesh[])
-      : [c.mesh];
-    for (const m of targets) {
+    // c.mesh kan være en Mesh, en Group av mesher (CSG-fallback) eller en
+    // gruppe av grupper (hull-ghosts, som har flere lag hver). Traversering
+    // tar alle nivåene; delt geometri og materiale tåler dispose() flere
+    // ganger i three.js.
+    c.mesh.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.geometry && !m.material) return;
       m.geometry?.dispose();
       const mat = m.material as THREE.Material | undefined;
-      mat?.dispose();  // delt materiale: dispose() flere ganger er trygt i three.js
-    }
+      mat?.dispose();
+    });
   }
 
   dispose(): void {

@@ -4,6 +4,7 @@
   import type { SketchStore } from '$lib/akse/plantegning/SketchStore.svelte';
   import type { SketchFigure } from '$lib/akse/plantegning/sketchTypes';
   import { getAkseConfig } from '$lib/config';
+  import { normalizeDegrees, ROTATE_STEP_DEG } from '$lib/akse/plantegning/rotateFigures';
   import { interpolate } from '$lib/texts';
 
   const config = getAkseConfig();
@@ -106,6 +107,12 @@
         store.updateFigure(single.id, { apexX: w / 2 });
         return;
     }
+  }
+
+  /** Knappene på hver side av slideren: ett fast steg om figurens eget anker. */
+  function stepRotation(retning: 1 | -1) {
+    if (!single) return;
+    updateNumber('rotation', normalizeDegrees(single.rotation + retning * ROTATE_STEP_DEG));
   }
 
   function stepValue(field: keyof SketchFigure, delta: number) {
@@ -244,10 +251,50 @@
         <p class="grouped-hint"><i class="fa-solid fa-object-group" aria-hidden="true"></i> {config.texts.plantegningGroupedHint}</p>
       {/if}
 
-      <label>{config.texts.plantegningRotation}
-        <input type="number" step="1" value={single.rotation.toFixed(0)}
-               oninput={(e) => updateNumber('rotation', +e.currentTarget.value)} />
-      </label>
+    </div>
+
+    <!-- Rotasjon på én linje, bygget som raden i 3D-scenen: knapp, slider,
+         knapp, verdi. Verdien er et felt her og ikke bare en avlesning —
+         å skrive inn en eksakt vinkel er fortsatt det beste når man vet
+         hvilken man vil ha. Fokus på slideren tar ett angre-steg for hele
+         dragningen (beginDrag); bevegelsen selv går live. -->
+    <div class="field">
+      <span class="field-label">{config.texts.plantegningRotation}</span>
+      <div class="rotate-row">
+        <button
+          type="button"
+          class="dir-btn"
+          onclick={() => stepRotation(1)}
+          title={interpolate(config.texts.plantegningRotateStepCCW, { deg: String(ROTATE_STEP_DEG) })}
+          aria-label={config.texts.sceneRotateCCW}
+        ><i class="fa-solid fa-rotate-left" aria-hidden="true"></i></button>
+        <input
+          class="rotate-slider"
+          type="range"
+          min="0"
+          max="360"
+          step="1"
+          value={single.rotation}
+          aria-label={config.texts.plantegningRotation}
+          onfocus={() => store.beginDrag()}
+          oninput={(e) => store.updateFigureLive(single!.id, { rotation: +e.currentTarget.value })}
+        />
+        <button
+          type="button"
+          class="dir-btn"
+          onclick={() => stepRotation(-1)}
+          title={interpolate(config.texts.plantegningRotateStepCW, { deg: String(ROTATE_STEP_DEG) })}
+          aria-label={config.texts.sceneRotateCW}
+        ><i class="fa-solid fa-rotate-right" aria-hidden="true"></i></button>
+        <input
+          class="rotate-value"
+          type="number"
+          step="1"
+          value={single.rotation.toFixed(0)}
+          aria-label={config.texts.plantegningRotation}
+          oninput={(e) => updateNumber('rotation', normalizeDegrees(+e.currentTarget.value))}
+        />
+      </div>
     </div>
 
     {#if single.kind === 'triangle' && !isGrouped}
@@ -308,6 +355,39 @@
     margin: 0; font-size: 12px; font-weight: 700;
     color: var(--text-secondary, #6b7280);
     text-transform: uppercase; letter-spacing: 0.07em;
+  }
+  /* Rotasjonsraden — samme oppbygning som i 3D-scenen. */
+  .field { display: flex; flex-direction: column; gap: 2px; }
+  .field-label { font-size: 12px; color: #6b7280; }
+  .rotate-row { display: flex; align-items: center; gap: 4px; }
+  .dir-btn {
+    border: none;
+    background: transparent;
+    cursor: pointer;
+    padding: 4px 6px;
+    border-radius: var(--akse-radius-sm, 8px);
+    font-size: 13px;
+    line-height: 1;
+    color: var(--primary-color, #2563eb);
+    transition: background 0.15s, transform 0.1s;
+  }
+  .dir-btn:hover { background: var(--akse-tint, #dbe7fb); }
+  .dir-btn:active { transform: scale(0.9); }
+  .rotate-slider {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    accent-color: var(--primary-color, #2563eb);
+    cursor: pointer;
+  }
+  /* Må stå sterkere enn panelets input[type="number"] { width: 100% } —
+     ellers krever tallfeltet hele linjen og dytter raden ut av panelet. */
+  .rotate-row input.rotate-value {
+    width: 52px;
+    flex: 0 0 52px;
+    padding: 5px 6px;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
   }
   .empty, .multi-info { color: #9ca3af; font-size: 13px; }
   .grid {

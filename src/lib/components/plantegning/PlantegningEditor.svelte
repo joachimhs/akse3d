@@ -63,9 +63,20 @@
     v: 'select',
   };
 
+  /** Taster en slider skal få beholde selv. */
+  const SLIDER_KEYS = new Set([
+    'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown',
+  ]);
+
   function handleKeydown(e: KeyboardEvent) {
-    const tag = (e.target as HTMLElement)?.tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    const el = e.target as HTMLElement | null;
+    const tag = el?.tagName;
+    // En rotasjons-slider tar imot piltaster, men ingen bokstaver — så
+    // verktøy-tastene skal fortsatt virke rett etter at man har dratt i den.
+    // Alt annet som tar tekst får beholde tastetrykket.
+    const erSlider = tag === 'INPUT' && (el as HTMLInputElement).type === 'range';
+    if ((tag === 'INPUT' && !erSlider) || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (erSlider && SLIDER_KEYS.has(e.key)) return;
 
     if (e.key === 'Escape') {
       store.activeTool = 'select';

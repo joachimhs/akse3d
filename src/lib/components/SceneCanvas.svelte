@@ -19,6 +19,15 @@
     cameraForFit,
     type StandardView,
   } from '$lib/akse/cameraNav';
+  import {
+    snapTargets,
+    snapOffset,
+    unionBounds,
+    translateBounds,
+    type Bounds,
+    type SnapTarget,
+    type SnapHit,
+  } from '$lib/akse/snapFaces';
   import { createRenderer, webglFailureReason } from '$lib/akse/webgl';
   import type { Shape, ShapeKind } from '$lib/models';
   import { getAkseConfig } from '$lib/config';
@@ -70,6 +79,18 @@
 
   // Group-drag state: når man drar en gruppe, husk start-posisjoner for alle medlemmer
   let groupDragStartPositions = new Map<string, [number, number, number]>();
+
+  // ── Snapping mot flatene på andre figurer ─────────────────────────────────
+  // Kandidatene samles én gang når draget starter: de endrer seg ikke mens man
+  // drar, og å regne dem ut på nytt for hver musebevegelse ville vært den
+  // dyreste delen av hele draget på en gammel maskin.
+  let snapToFaces = $state(true);
+  let altHeld = false;              // Alt slår snappingen av mens man drar
+  let dragSnapTargets: SnapTarget[] = [];
+  let dragStartBounds: Bounds | null = null;
+  let snapRoot: THREE.Group;        // guide-linjene som viser hva som traff
+  let overlapRoot: THREE.Group;     // markering der et løst hull overlapper en figur
+  let gizmoStartPos: [number, number, number] | null = null;
 
   // Rotate-drag state (når gizmoMode === 'rotate' og bruker drar på meshen)
   let isRotating = false;
@@ -168,6 +189,11 @@
     renderer.domElement.addEventListener('pointercancel', handlePointerUp);
     renderer.domElement.addEventListener('dblclick', handleDoubleClick);
     window.addEventListener('keydown', handleKeyDown);
+    // Alt-tasten slår snappingen av underveis. Begge retninger må spores, og
+    // blur i tillegg: slipper man Alt i et annet vindu, kommer det ingen keyup.
+    window.addEventListener('keydown', trackAlt);
+    window.addEventListener('keyup', trackAlt);
+    window.addEventListener('blur', releaseAlt);
     // Scroll lytter i capture-fasen: scroll-eventer fra en host-forelder
     // bobler ikke, men de passerer window på vei ned.
     window.addEventListener('scroll', scheduleBottomInsetMeasure, { capture: true, passive: true });
@@ -177,6 +203,9 @@
 
   onDestroy(() => {
     window.removeEventListener('keydown', handleKeyDown);
+    window.removeEventListener('keydown', trackAlt);
+    window.removeEventListener('keyup', trackAlt);
+    window.removeEventListener('blur', releaseAlt);
     window.removeEventListener('scroll', scheduleBottomInsetMeasure, { capture: true });
     window.removeEventListener('resize', scheduleBottomInsetMeasure);
     if (bottomInsetRaf !== null) cancelAnimationFrame(bottomInsetRaf);
@@ -239,6 +268,15 @@
     dimensionRoot = new THREE.Group();
     scene.add(dimensionRoot);
 
+    snapRoot = new THREE.Group();
+    scene.add(snapRoot);
+
+    measureRoot = new THREE.Group();
+    scene.add(measureRoot);
+
+    overlapRoot = new THREE.Group();
+    scene.add(overlapRoot);
+
     // Lys
     const ambient = new THREE.AmbientLight(0xffffff, 0.6);
     scene.add(ambient);
@@ -272,8 +310,16 @@
     transformControls.addEventListener('dragging-changed', (ev: any) => {
       controls.enabled = !ev.value;  // disable orbit while gizmo dragged
       // Grupper gizmo-drag-bevegelser til én undo-step
-      if (ev.value) store.beginTransaction();
-      else store.endTransaction();
+      if (ev.value) {
+        const valgt = store.selectedShapes();
+        gizmoStartPos = valgt.length === 1 ? ([...valgt[0].position] as [number, number, number]) : null;
+        beginSnap(valgt.map((s) => s.id));
+        store.beginTransaction();
+      } else {
+        gizmoStartPos = null;
+        endSnap();
+        store.endTransaction();
+      }
     });
     transformControls.addEventListener('objectChange', onGizmoChange);
     scene.add(transformControls as any);  // TransformControls extends Object3D in newer three
@@ -352,6 +398,8 @@
       frameId = requestAnimationFrame(loop);
       controls.update();
       renderer.render(scene, camera);
+      // Lista skal holde seg på venstre side av utvalget også når man roterer.
+      if (dimStack) dimStack.obj.position.copy(dimStackAnchor(dimStack.box));
       labelRenderer.render(scene, camera);
     };
     loop();
@@ -583,10 +631,10 @@
     );
     const raycaster = new THREE.Raycaster();
     raycaster.setFromCamera(ndc, camera);
-    const hits = raycaster.intersectObjects(shapeRoot.children, false);
+    const hits = raycaster.intersectObjects(shapeRoot.children, true);
     if (hits.length === 0) return;
     const hit = hits[0].object;
-    const shapeIds: string[] = hit.userData.shapeIds ?? [];
+    const shapeIds: string[] = shapeIdsFor(hit);
     // Første figur i gruppen som har en egen editor vinner. Rekkefølgen i
     // shapeIds avgjør, ikke figurtypen — ellers ville en plantegning alltid
     // stukket av med dobbeltklikket i en gruppe som også har en tegning.
@@ -603,10 +651,233 @@
     }
   }
 
+  // ── Måleverktøy ───────────────────────────────────────────────────────────
+  // To klikk gir en målelinje med avstanden. Det som avgjør om et slikt
+  // verktøy er til nytte, er om punktene fester seg til noe meningsfullt —
+  // måler man på frihånd, måler man omtrent, og da kan man like gjerne la være.
+
+  let measureMode = $state(false);
+  // $state fordi «Tøm»-knappen dukker opp så snart man har satt første punkt.
+  let measurePending = $state<THREE.Vector3 | null>(null);
+  let measurements = $state<Array<{ a: THREE.Vector3; b: THREE.Vector3 }>>([]);
+  let measureRoot: THREE.Group;
+
+  /** Hvor nær et hjørne man må klikke for at punktet skal feste seg der. */
+  const MEASURE_SNAP_PX = 14;
+
+  /**
+   * Fest klikket til nærmeste hjørne eller kantmidtpunkt i trekanten man
+   * traff. Avstanden regnes i piksler, så festet føles likt uansett zoom.
+   */
+  function snapMeasurePoint(hit: THREE.Intersection): THREE.Vector3 {
+    const geom = (hit.object as THREE.Mesh).geometry;
+    const face = hit.face;
+    const pos = geom?.getAttribute('position');
+    if (!face || !pos) return hit.point.clone();
+
+    const hjørner = [face.a, face.b, face.c].map((i) => {
+      const v = new THREE.Vector3().fromBufferAttribute(pos as THREE.BufferAttribute, i);
+      return hit.object.localToWorld(v);
+    });
+    const kandidater = [
+      ...hjørner,
+      hjørner[0].clone().add(hjørner[1]).multiplyScalar(0.5),
+      hjørner[1].clone().add(hjørner[2]).multiplyScalar(0.5),
+      hjørner[2].clone().add(hjørner[0]).multiplyScalar(0.5),
+    ];
+
+    const rect = renderer.domElement.getBoundingClientRect();
+    const tilSkjerm = (v: THREE.Vector3) => {
+      const p = v.clone().project(camera);
+      return new THREE.Vector2((p.x * 0.5 + 0.5) * rect.width, (1 - (p.y * 0.5 + 0.5)) * rect.height);
+    };
+    const klikk = tilSkjerm(hit.point);
+
+    let beste: THREE.Vector3 | null = null;
+    let besteAvstand = MEASURE_SNAP_PX;
+    for (const k of kandidater) {
+      const d = tilSkjerm(k).distanceTo(klikk);
+      if (d < besteAvstand) {
+        besteAvstand = d;
+        beste = k;
+      }
+    }
+    return (beste ?? hit.point).clone();
+  }
+
+  function handleMeasureClick(e: PointerEvent) {
+    const rect = renderer.domElement.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((e.clientX - rect.left) / rect.width) * 2 - 1,
+      -((e.clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(ndc, camera);
+
+    const hits = raycaster.intersectObjects(shapeRoot.children, true);
+    let punkt: THREE.Vector3;
+    if (hits.length > 0) {
+      punkt = snapMeasurePoint(hits[0]);
+    } else {
+      // Ingen figur under pekeren: mål mot arbeidsplaten i stedet.
+      const plan = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+      const p = new THREE.Vector3();
+      if (!raycaster.ray.intersectPlane(plan, p)) return;
+      punkt = p;
+    }
+
+    if (!measurePending) {
+      measurePending = punkt;
+    } else {
+      measurements = [...measurements, { a: measurePending, b: punkt }];
+      measurePending = null;
+    }
+    renderMeasurements();
+  }
+
+  function clearMeasurements() {
+    measurePending = null;
+    measurements = [];
+    renderMeasurements();
+  }
+
+  /**
+   * Slå av målingen og rydd bort det som ble målt.
+   *
+   * Målene er arbeidsmerker, ikke en del av modellen: de hører til mens man
+   * måler, og skal ikke bli liggende og dekke figurene etterpå. De er dessuten
+   * festet til faste punkter i rommet — flytter man en figur, peker målet på
+   * et sted figuren ikke er lenger.
+   */
+  function exitMeasureMode() {
+    measureMode = false;
+    measurePending = null;
+    measurements = [];
+    renderMeasurements();
+  }
+
+  function toggleMeasureMode() {
+    if (measureMode) {
+      exitMeasureMode();
+      return;
+    }
+    measureMode = true;
+    measurePending = null;
+    // Målingen eier klikkene mens den står på; et utvalg i bakgrunnen ville
+    // bare vært i veien (og gizmoen dekker det man prøver å måle).
+    store.deselectAll();
+    store.setPendingShape(null);
+    renderMeasurements();
+  }
+
+  // Velger brukeren en figur fra biblioteket mens målingen står på, er det
+  // figuren som skal plasseres. Uten dette ville målingen spist klikket, og
+  // figuren aldri kommet ned på platen.
+  $effect(() => {
+    if (store.pendingShapeKind && measureMode) exitMeasureMode();
+  });
+
+  const MEASURE_COLOR = 0x7c3aed;
+
+  function renderMeasurements() {
+    if (!measureRoot) return;
+    while (measureRoot.children.length > 0) {
+      const c = measureRoot.children[0];
+      measureRoot.remove(c);
+      if ((c as THREE.Line).geometry) (c as THREE.Line).geometry.dispose();
+      const m = (c as THREE.Line).material as THREE.Material | undefined;
+      m?.dispose?.();
+      if (c instanceof CSS2DObject) c.element.remove();
+    }
+
+    const punkter: THREE.Vector3[] = [];
+    for (const m of measurements) punkter.push(m.a, m.b);
+    if (measurePending) punkter.push(measurePending);
+
+    // Endepunktene som små kuler, så man ser nøyaktig hvor det ble målt.
+    for (const p of punkter) {
+      const prikk = new THREE.Mesh(
+        new THREE.SphereGeometry(0.8, 8, 6),
+        new THREE.MeshBasicMaterial({ color: MEASURE_COLOR, depthTest: false }),
+      );
+      prikk.position.copy(p);
+      prikk.renderOrder = 998;
+      measureRoot.add(prikk);
+    }
+
+    for (const m of measurements) {
+      const geom = new THREE.BufferGeometry().setFromPoints([m.a, m.b]);
+      const linje = new THREE.Line(
+        geom,
+        new THREE.LineBasicMaterial({ color: MEASURE_COLOR, depthTest: false }),
+      );
+      linje.renderOrder = 998;
+      measureRoot.add(linje);
+
+      // three (x, y, z) → bruker (x, −z, y): etiketten viser brukerens akser.
+      const dx = Math.abs(m.b.x - m.a.x);
+      const dy = Math.abs(m.b.z - m.a.z);
+      const dz = Math.abs(m.b.y - m.a.y);
+      const total = m.a.distanceTo(m.b);
+
+      const div = document.createElement('div');
+      div.className = 'akse-measure-label';
+      div.style.cssText = MEASURE_LABEL_CSS;
+      const sum = document.createElement('strong');
+      sum.textContent = `${fmtMm(total)} mm`;
+      const deler = document.createElement('span');
+      deler.style.cssText = 'opacity: 0.75; font-weight: 500; margin-left: 6px;';
+      deler.textContent = `X ${fmtMm(dx)} · Y ${fmtMm(dy)} · Z ${fmtMm(dz)}`;
+      div.append(sum, deler);
+
+      const obj = new CSS2DObject(div);
+      obj.position.copy(m.a.clone().add(m.b).multiplyScalar(0.5));
+      measureRoot.add(obj);
+    }
+  }
+
+  /** Mål i mm med én desimal, uten etterfølgende null. */
+  const fmtMm = (n: number) => (Math.round(n * 10) / 10).toString();
+
+  const MEASURE_LABEL_CSS = `
+    pointer-events: none;
+    background: rgba(124, 58, 237, 0.95);
+    color: white;
+    border-radius: 999px;
+    padding: 2px 10px;
+    font-size: 12px;
+    font-weight: 700;
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.25);
+    user-select: none;
+    white-space: nowrap;
+  `;
+
+  /**
+   * Hvilke figurer et treff hører til.
+   *
+   * En kompilert figur er ikke alltid én mesh: et ugruppert hull tegnes i
+   * flere lag, og CSG-fallbacken gir flere mesher. Treffet kan derfor være et
+   * barn, mens id-ene ligger på gruppa over. Uten dette kunne man ikke klikke
+   * på hull i det hele tatt.
+   */
+  function shapeIdsFor(obj: THREE.Object3D | null): string[] {
+    for (let o = obj; o; o = o.parent) {
+      const ids = o.userData?.shapeIds;
+      if (Array.isArray(ids) && ids.length > 0) return ids;
+    }
+    return [];
+  }
+
   function handleSelectClick(e: PointerEvent) {
     // Kun venstre-knapp eller touch
     if (e.button !== undefined && e.button !== 0) return;
     if (e.target !== renderer.domElement) return;
+
+    // Måleverktøyet eier klikkene mens det står på.
+    if (measureMode) {
+      handleMeasureClick(e);
+      return;
+    }
 
     // Griper brukeren i et gizmo-håndtak, er det TransformControls som skal ha
     // draget. Gizmoen ligger i `scene`, ikke i `shapeRoot`, så raycasten under
@@ -639,7 +910,7 @@
       return;  // ikke kjør vanlig select/drag-logikk
     }
 
-    const hits = raycaster.intersectObjects(shapeRoot.children, false);
+    const hits = raycaster.intersectObjects(shapeRoot.children, true);
     if (hits.length === 0) {
       // Start rubber-band-selection (i stedet for å deselect umiddelbart;
       // deselect skjer ved pointerup om brukeren ikke har dratt)
@@ -654,7 +925,7 @@
       return;
     }
     const hit = hits[0].object;
-    const shapeIds: string[] = hit.userData.shapeIds ?? [];
+    const shapeIds: string[] = shapeIdsFor(hit);
     if (shapeIds.length === 0) return;
 
     if (e.shiftKey) {
@@ -749,7 +1020,152 @@
     isDragging = true;
     dragShapeId = shape.id;
     controls.enabled = false;
+    beginSnap([...groupDragStartPositions.keys()]);
     store.beginTransaction();
+  }
+
+  // ── Snapping: bokser, toleranse og guider ─────────────────────────────────
+
+  function trackAlt(e: KeyboardEvent) {
+    altHeld = e.altKey;
+  }
+  function releaseAlt() {
+    altHeld = false;
+  }
+
+
+  /**
+   * Figurens boks i brukerens rom, lest av den ferdig kompilerte geometrien.
+   * Den er bakt i verdenskoordinater (se applyTransform), så boksen er sann
+   * også for roterte figurer. three (x, y, z) → bruker (x, −z, y).
+   */
+  function boundsOf(obj: THREE.Object3D): Bounds | null {
+    const b = new THREE.Box3().setFromObject(obj);
+    if (b.isEmpty()) return null;
+    return {
+      min: [b.min.x, -b.max.z, b.min.y],
+      max: [b.max.x, -b.min.z, b.max.y],
+    };
+  }
+
+  /**
+   * Hvor nær man må være før det snapper, i mm.
+   *
+   * Terskelen settes i piksler og regnes om: en fast mm-grense føles klebrig
+   * når man har zoomet ut og død når man har zoomet inn. Samme omregning som
+   * panoreringen bruker.
+   */
+  const SNAP_TOLERANCE_PX = 9;
+  function snapToleranceMm(): number {
+    if (!camera || !controls || !renderer) return 1;
+    const avstand = camera.position.distanceTo(controls.target);
+    const h = Math.max(renderer.domElement.clientHeight, 1);
+    const mmPerPx = (2 * avstand * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / h;
+    return SNAP_TOLERANCE_PX * mmPerPx;
+  }
+
+  /** Samle kandidatene fra alt som ikke dras, pluss arbeidsplaten. */
+  function beginSnap(draggedIds: string[]) {
+    dragSnapTargets = [];
+    dragStartBounds = null;
+    clearSnapGuides();
+    if (!snapToFaces || !shapeRoot) return;
+
+    const dratt = new Set(draggedIds);
+    const andre: Bounds[] = [];
+    const egne: Bounds[] = [];
+    for (const barn of shapeRoot.children) {
+      const ids: string[] = barn.userData.shapeIds ?? [];
+      const b = boundsOf(barn);
+      if (!b) continue;
+      if (ids.some((id) => dratt.has(id))) egne.push(b);
+      else andre.push(b);
+    }
+    dragStartBounds = unionBounds(egne);
+    dragSnapTargets = snapTargets(andre);
+  }
+
+  function endSnap() {
+    dragSnapTargets = [];
+    dragStartBounds = null;
+    clearSnapGuides();
+  }
+
+  /**
+   * Juster en flytting slik at figuren klikker på plass. `delta` er
+   * bevegelsen brukeren har dratt; returverdien er den justerte bevegelsen.
+   */
+  function applySnap(
+    delta: [number, number, number],
+    axes: (0 | 1 | 2)[],
+  ): [number, number, number] {
+    if (!snapToFaces || altHeld || !dragStartBounds || dragSnapTargets.length === 0) {
+      clearSnapGuides();
+      return delta;
+    }
+    const flyttet = translateBounds(dragStartBounds, delta);
+    const { offset, hits } = snapOffset(flyttet, dragSnapTargets, snapToleranceMm(), axes);
+    drawSnapGuides(hits, translateBounds(flyttet, offset));
+    return [delta[0] + offset[0], delta[1] + offset[1], delta[2] + offset[2]];
+  }
+
+  // Guide-fargene følger aksepilene i scenen: X rød, Y grønn, Z blå.
+  const SNAP_GUIDE_COLORS = [0xef4444, 0x10b981, 0x3b82f6];
+
+  function clearSnapGuides() {
+    if (!snapRoot) return;
+    while (snapRoot.children.length > 0) {
+      const c = snapRoot.children[0] as THREE.Line;
+      snapRoot.remove(c);
+      c.geometry?.dispose();
+      (c.material as THREE.Material)?.dispose();
+    }
+  }
+
+  /**
+   * Tegn en linje langs flaten det snappet mot, så det er tydelig hva figuren
+   * festet seg i. Uten den virker snappingen som om figuren henger seg opp.
+   */
+  function drawSnapGuides(hits: SnapHit[], dragged: Bounds) {
+    clearSnapGuides();
+    if (!snapRoot || hits.length === 0) return;
+
+    for (const hit of hits) {
+      const ramme = hit.from ? unionBounds([hit.from, dragged])! : dragged;
+      // Linjen legges i den snappede flaten og strekkes over begge figurene.
+      const u: [number, number, number] = [...ramme.min];
+      const v: [number, number, number] = [...ramme.max];
+      u[hit.axis] = hit.value;
+      v[hit.axis] = hit.value;
+      if (hit.axis === 2) {
+        // Høyde-treff: vis kontaktflaten som en strek på tvers av overlappet.
+        u[1] = (ramme.min[1] + ramme.max[1]) / 2;
+        v[1] = u[1];
+      } else {
+        // Plan-treff: vis en strek i kontaktplanet, nede ved bunnen.
+        const nedre = Math.min(ramme.min[2], dragged.min[2]);
+        u[2] = nedre;
+        v[2] = nedre;
+        const annen = hit.axis === 0 ? 1 : 0;
+        u[annen] = ramme.min[annen];
+        v[annen] = ramme.max[annen];
+      }
+      const geom = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(u[0], u[2], -u[1]),
+        new THREE.Vector3(v[0], v[2], -v[1]),
+      ]);
+      const linje = new THREE.Line(
+        geom,
+        new THREE.LineBasicMaterial({
+          color: SNAP_GUIDE_COLORS[hit.axis],
+          transparent: true,
+          opacity: 0.9,
+          depthTest: false,
+        }),
+      );
+      linje.renderOrder = 999;
+      snapRoot.add(linje);
+    }
   }
 
   function handlePointerMove(e: PointerEvent) {
@@ -864,9 +1280,12 @@
     // Beregn delta fra anker-shapens start-posisjon
     const ankerStart = groupDragStartPositions.get(dragShapeId);
     if (!ankerStart) return;
-    const dxUser = newUserX - ankerStart[0];
-    const dyUser = newUserY - ankerStart[1];
-    // Z er låst (drag-plane), så ingen delta i Z
+    // Draget er låst til planet, så bare x og y kan snappe — høyden skal ikke
+    // endre seg av at man skyver en figur bortover.
+    const [dxUser, dyUser] = applySnap(
+      [newUserX - ankerStart[0], newUserY - ankerStart[1], 0],
+      [0, 1],
+    );
 
     // Anvend delta på alle drag-medlemmene
     for (const [id, startPos] of groupDragStartPositions.entries()) {
@@ -948,6 +1367,7 @@
       dragShapeId = null;
       groupDragStartPositions.clear();
       controls.enabled = true;
+      endSnap();
       store.endTransaction();
     }
   }
@@ -1045,6 +1465,7 @@
       const c = dimensionRoot.children[0];
       dimensionRoot.remove(c);
     }
+    dimStack = null;
 
     if (store.inputMode !== 'pointer') return;
     const selected = store.selectedShapes();
@@ -1064,47 +1485,33 @@
 
     const offset = 10;
 
+    const stack = createDimStack();
     // For sketch-shapes endres B og D inne i Plantegning-editoren, ikke her —
     // skjul dem så de ikke ser ut til å være redigerbare.
     if (!isSketch) {
-      addLabel(s.id, 'size', 0, 'B', s.size[0],
-        new THREE.Vector3(px, pz - h / 2, -py + d / 2 + offset));
-      addLabel(s.id, 'size', 1, 'D', s.size[1],
-        new THREE.Vector3(px - w / 2 - offset, pz - h / 2, -py));
+      stack.append(createSizeLabel(s.id, 'size', 0, 'B', s.size[0]));
+      stack.append(createSizeLabel(s.id, 'size', 1, 'D', s.size[1]));
     }
-    addLabel(s.id, 'size', 2, 'H', s.size[2],
-      new THREE.Vector3(px + w / 2 + offset, pz, -py - d / 2));
+    stack.append(createSizeLabel(s.id, 'size', 2, 'H', s.size[2]));
 
     const cornerZ = Math.round(pz - h / 2);
-    addZLiftLabel(s.id, cornerZ, s.size[2], new THREE.Vector3(px, pz + h / 2 + offset, -py));
+    stack.append(createZLiftLabel(s.id, cornerZ, s.size[2]));
 
-    if (isSketch) {
-      // Floating "Rediger plantegning"-knapp like over Z-løft-labelen
-      addEditSketchButton(s.id, new THREE.Vector3(px, pz + h / 2 + offset + 14, -py));
-    }
+    if (isSketch) stack.append(createEditSketchButton(s.id));
 
-    // Guide-linjer som viser hvilken kant hver etikett måler
-    // B (bredde, langs X): linje fra venstre-front-bunn til høyre-front-bunn, ved label-offset
-    addGuideLine(
-      new THREE.Vector3(px - w / 2, pz - h / 2, -py + d / 2 + offset),
-      new THREE.Vector3(px + w / 2, pz - h / 2, -py + d / 2 + offset),
-    );
-    // D (dybde, langs Three.js Z): linje fra venstre-bunn-front til venstre-bunn-bak
-    addGuideLine(
-      new THREE.Vector3(px - w / 2 - offset, pz - h / 2, -py + d / 2),
-      new THREE.Vector3(px - w / 2 - offset, pz - h / 2, -py - d / 2),
-    );
-    // H (høyde, langs Three.js Y): linje fra høyre-bak-bunn til høyre-bak-topp
-    addGuideLine(
-      new THREE.Vector3(px + w / 2 + offset, pz - h / 2, -py - d / 2),
-      new THREE.Vector3(px + w / 2 + offset, pz + h / 2, -py - d / 2),
-    );
-    // Z-løft: vertikal linje fra arbeidsflaten (Y=0) til figurens bunn (Y=pz-h/2),
-    // ved figurens midt-front (litt bortenfor offset).
+    mountDimStack(stack, { cx: px, cy: py, cz: pz, w, d, h, offset });
+
+    // Løfte-linja: fra arbeidsflaten opp til figurens bunn. Den viser en
+    // avstand man ellers ikke ser — at figuren svever — og er den eneste
+    // guiden som sier noe etter at målene flyttet til lista ved siden av.
     if (pz - h / 2 > 0) {
+      // Ved front-venstre hjørne, ikke midt under figuren: der står gizmoens
+      // loddrette pil, og linja ville forsvunnet bak den.
+      const hjørneX = px - w / 2;
+      const hjørneZ = -py + d / 2;
       addGuideLine(
-        new THREE.Vector3(px, 0, -py),
-        new THREE.Vector3(px, pz - h / 2, -py),
+        new THREE.Vector3(hjørneX, 0, hjørneZ),
+        new THREE.Vector3(hjørneX, pz - h / 2, hjørneZ),
       );
     }
   }
@@ -1132,33 +1539,22 @@
     const offset = 10;
     const ids = shapes.map((s) => s.id);
 
-    addGroupSizeLabel(ids, 0, 'B', w, new THREE.Vector3(cx, cz - h / 2, -cy + d / 2 + offset));
-    addGroupSizeLabel(ids, 1, 'D', d, new THREE.Vector3(cx - w / 2 - offset, cz - h / 2, -cy));
-    addGroupSizeLabel(ids, 2, 'H', h, new THREE.Vector3(cx + w / 2 + offset, cz, -cy - d / 2));
+    const stack = createDimStack();
+    stack.append(createGroupSizeLabel(ids, 0, 'B', w));
+    stack.append(createGroupSizeLabel(ids, 1, 'D', d));
+    stack.append(createGroupSizeLabel(ids, 2, 'H', h));
+    stack.append(createGroupZLiftLabel(ids, Math.round(minZ)));
+    const knapper = createGroupActionButtons(shapes);
+    if (knapper) stack.append(knapper);
+    mountDimStack(stack, { cx, cy, cz, w, d, h, offset });
 
-    const cornerZ = Math.round(minZ);
-    addGroupZLiftLabel(ids, cornerZ, new THREE.Vector3(cx, cz + h / 2 + offset, -cy));
-
-    // Lag knapper for grupper/avgrupper øverst-foran på gruppen
-    addGroupActionButtons(shapes, new THREE.Vector3(cx, cz + h / 2 + offset + 18, -cy));
-
-    // Guide-linjer for gruppe (samme mønster som single shape)
-    addGuideLine(
-      new THREE.Vector3(cx - w / 2, cz - h / 2, -cy + d / 2 + offset),
-      new THREE.Vector3(cx + w / 2, cz - h / 2, -cy + d / 2 + offset),
-    );
-    addGuideLine(
-      new THREE.Vector3(cx - w / 2 - offset, cz - h / 2, -cy + d / 2),
-      new THREE.Vector3(cx - w / 2 - offset, cz - h / 2, -cy - d / 2),
-    );
-    addGuideLine(
-      new THREE.Vector3(cx + w / 2 + offset, cz - h / 2, -cy - d / 2),
-      new THREE.Vector3(cx + w / 2 + offset, cz + h / 2, -cy - d / 2),
-    );
+    // Som for enkeltfigur: bare løfte-linja.
     if (cz - h / 2 > 0) {
+      const hjørneX = cx - w / 2;
+      const hjørneZ = -cy + d / 2;
       addGuideLine(
-        new THREE.Vector3(cx, 0, -cy),
-        new THREE.Vector3(cx, cz - h / 2, -cy),
+        new THREE.Vector3(hjørneX, 0, hjørneZ),
+        new THREE.Vector3(hjørneX, cz - h / 2, hjørneZ),
       );
     }
   }
@@ -1180,7 +1576,7 @@
     white-space: nowrap;
   `;
   const DIM_INPUT_CSS = `
-    width: 56px;
+    width: 48px;
     padding: 2px 6px;
     border: 1px solid var(--primary-color, #2563eb);
     border-radius: 999px;
@@ -1190,16 +1586,44 @@
   `;
 
   /**
+   * Bytt en etikett til et redigeringsfelt — men behold «B:» og «mm» rundt det.
+   * Uten dem står man igjen med en naken tallboks, og ser ikke lenger hvilket
+   * av målene man holder på å endre.
+   */
+  function startEditingLabel(
+    div: HTMLElement,
+    abbr: string,
+    value: number,
+    min: string,
+  ): HTMLInputElement {
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.min = min;
+    input.step = '1';
+    input.value = String(Math.round(value));
+    input.style.cssText = DIM_INPUT_CSS;
+
+    const foran = document.createElement('span');
+    foran.textContent = `${abbr}: `;
+    const bak = document.createElement('span');
+    bak.textContent = ' mm';
+
+    div.replaceChildren(foran, input, bak);
+    input.focus();
+    input.select();
+    return input;
+  }
+
+  /**
    * Klikkbar B/D/H-etikett for en gruppe. Endring skalerer alle figurer proporsjonalt
    * rundt gruppens senter på den valgte aksen.
    */
-  function addGroupSizeLabel(
+  function createGroupSizeLabel(
     ids: string[],
     axis: 0 | 1 | 2,
     abbr: string,
     currentValue: number,
-    threePos: THREE.Vector3,
-  ) {
+  ): HTMLDivElement {
     const div = document.createElement('div');
     div.className = 'akse-dim-label';
     div.style.cssText = DIM_LABEL_CSS;
@@ -1210,15 +1634,7 @@
       // Allerede i redigeringsmodus? Da bobler klikket fra input-et (f.eks. spinner-
       // pilene) opp hit — ikke gjenskap feltet, ellers nullstilles verdien.
       if (div.querySelector('input')) return;
-      const input = document.createElement('input');
-      input.type = 'number';
-      input.min = '1';
-      input.step = '1';
-      input.value = String(Math.round(currentValue));
-      input.style.cssText = DIM_INPUT_CSS;
-      div.replaceChildren(input);
-      input.focus();
-      input.select();
+      const input = startEditingLabel(div, abbr, currentValue, '1');
 
       const commit = () => {
         const newVal = Math.max(1, Number(input.value) || 1);
@@ -1254,12 +1670,10 @@
       });
     });
 
-    const obj = new CSS2DObject(div);
-    obj.position.copy(threePos);
-    dimensionRoot.add(obj);
+    return div;
   }
 
-  function addGroupZLiftLabel(ids: string[], cornerZ: number, threePos: THREE.Vector3) {
+  function createGroupZLiftLabel(ids: string[], cornerZ: number): HTMLDivElement {
     const div = document.createElement('div');
     div.className = 'akse-dim-label';
     div.style.cssText = DIM_LABEL_CSS;
@@ -1270,15 +1684,7 @@
       // Allerede i redigeringsmodus? Da bobler klikket fra input-et (f.eks. spinner-
       // pilene) opp hit — ikke gjenskap feltet, ellers nullstilles verdien.
       if (div.querySelector('input')) return;
-      const input = document.createElement('input');
-      input.type = 'number';
-      input.min = '0';
-      input.step = '1';
-      input.value = String(Math.round(cornerZ));
-      input.style.cssText = DIM_INPUT_CSS;
-      div.replaceChildren(input);
-      input.focus();
-      input.select();
+      const input = startEditingLabel(div, 'Z', cornerZ, '0');
 
       const commit = () => {
         const newCornerZ = Math.max(0, Number(input.value) || 0);
@@ -1302,13 +1708,11 @@
       });
     });
 
-    const obj = new CSS2DObject(div);
-    obj.position.copy(threePos);
-    dimensionRoot.add(obj);
+    return div;
   }
 
-  function addGroupActionButtons(shapes: typeof store.project.shapes, threePos: THREE.Vector3) {
-    if (shapes.length < 2) return;  // ingen knapper for én
+  function createGroupActionButtons(shapes: typeof store.project.shapes): HTMLDivElement | null {
+    if (shapes.length < 2) return null;  // ingen knapper for én
 
     // Detekter om ALLE valgte deler samme groupId (= "kan avgruppere")
     const firstGroupId = shapes[0].groupId;
@@ -1366,9 +1770,7 @@
     });
     wrap.appendChild(delBtn);
 
-    const obj = new CSS2DObject(wrap);
-    obj.position.copy(threePos);
-    dimensionRoot.add(obj);
+    return wrap;
   }
 
   function makeGuideMaterial(): LineMaterial {
@@ -1376,11 +1778,15 @@
     // med vanlig LineBasicMaterial pga WebGL-begrensning til 1px).
     const mat = new LineMaterial({
       color: 0x00aaff,
-      linewidth: 4,  // i pixels
+      linewidth: 3,  // i pixels
       transparent: true,
       opacity: 1.0,
       depthTest: false,
       worldUnits: false,
+      // Stiplet: linja er et mål, ikke en kant på modellen.
+      dashed: true,
+      dashSize: 2,
+      gapSize: 1.5,
     });
     mat.resolution.set(
       renderer.domElement.clientWidth,
@@ -1396,6 +1802,71 @@
     line.computeLineDistances();
     line.renderOrder = 999;
     return line;
+  }
+
+  // ── Måle-etikettene som én liste ved siden av utvalget ────────────────────
+  // Før hang B, D, H og Z langs hver sin kant. Det viste tydelig hvilken kant
+  // hvert mål gjaldt, men de lå spredt rundt — og oppå — figuren man prøvde å
+  // se på. Nå står de samlet i én liste ved siden av utvalget.
+
+  const DIM_STACK_CSS = `
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+    padding-right: 6px;
+    pointer-events: none;  /* radene slår den på igjen selv */
+  `;
+
+  function createDimStack(): HTMLDivElement {
+    const stack = document.createElement('div');
+    stack.className = 'akse-dim-stack';
+    stack.style.cssText = DIM_STACK_CSS;
+    return stack;
+  }
+
+  /** Utvalget lista skal legge seg ved siden av, i brukerens rom. */
+  type DimAnchorBox = { cx: number; cy: number; cz: number; w: number; d: number; h: number; offset: number };
+
+  let dimStack: { obj: CSS2DObject; box: DimAnchorBox } | null = null;
+
+  function mountDimStack(stack: HTMLDivElement, box: DimAnchorBox) {
+    if (stack.childElementCount === 0) return;
+    const obj = new CSS2DObject(stack);
+    // Forankret i sin egen høyre kant, så lista vokser mot venstre fra punktet.
+    obj.center.set(1, 0.5);
+    obj.position.copy(dimStackAnchor(box));
+    dimensionRoot.add(obj);
+    dimStack = { obj, box };
+  }
+
+  /**
+   * Punktet lista henger fra: midt på den av utvalgets fire sider som ligger
+   * lengst til venstre på skjermen akkurat nå.
+   *
+   * En fast side ville fulgt figuren rundt når man roterer scenen, og endt opp
+   * oppå den igjen. Siden velges derfor på nytt for hvert bilde — fire
+   * projeksjoner, som ikke er noe å snakke om.
+   */
+  function dimStackAnchor(box: DimAnchorBox): THREE.Vector3 {
+    const { cx, cy, cz, w, d, offset } = box;
+    // three (x, y, z) = bruker (x, z, −y)
+    const kandidater = [
+      new THREE.Vector3(cx - w / 2 - offset, cz, -cy),
+      new THREE.Vector3(cx + w / 2 + offset, cz, -cy),
+      new THREE.Vector3(cx, cz, -(cy - d / 2 - offset)),
+      new THREE.Vector3(cx, cz, -(cy + d / 2 + offset)),
+    ];
+    let beste = kandidater[0];
+    let besteX = Infinity;
+    for (const k of kandidater) {
+      const x = k.clone().project(camera).x;
+      if (x < besteX) {
+        besteX = x;
+        beste = k;
+      }
+    }
+    return beste;
   }
 
   function addGuideLine(start: THREE.Vector3, end: THREE.Vector3) {
@@ -1418,14 +1889,13 @@
     }
   }
 
-  function addLabel(
+  function createSizeLabel(
     shapeId: string,
     field: 'size',
     axis: 0 | 1 | 2,
     abbr: string,
     value: number,
-    threePos: THREE.Vector3,
-  ) {
+  ): HTMLDivElement {
     const div = document.createElement('div');
     div.className = 'akse-dim-label';
     div.style.cssText = DIM_LABEL_CSS;
@@ -1436,16 +1906,7 @@
       // Allerede i redigeringsmodus? Da bobler klikket fra input-et (f.eks. spinner-
       // pilene) opp hit — ikke gjenskap feltet, ellers nullstilles verdien.
       if (div.querySelector('input')) return;
-      // Switch to input
-      const input = document.createElement('input');
-      input.type = 'number';
-      input.min = '1';
-      input.step = '1';
-      input.value = String(Math.round(value));
-      input.style.cssText = DIM_INPUT_CSS;
-      div.replaceChildren(input);
-      input.focus();
-      input.select();
+      const input = startEditingLabel(div, abbr, value, '1');
 
       const commit = () => {
         const newVal = Math.max(1, Number(input.value) || 1);
@@ -1476,9 +1937,7 @@
       });
     });
 
-    const obj = new CSS2DObject(div);
-    obj.position.copy(threePos);
-    dimensionRoot.add(obj);
+    return div;
   }
 
   /**
@@ -1486,12 +1945,11 @@
    * Klikkbar — bruker kan endre løfte-høyden direkte. Z=0 = på arbeidsflaten.
    * Konverterer mellom corner-Z (det brukeren ser) og center-Z (intern: corner + size_z/2).
    */
-  function addZLiftLabel(
+  function createZLiftLabel(
     shapeId: string,
     cornerZ: number,
     sizeZ: number,
-    threePos: THREE.Vector3,
-  ) {
+  ): HTMLDivElement {
     const div = document.createElement('div');
     div.className = 'akse-dim-label';
     div.style.cssText = DIM_LABEL_CSS;
@@ -1502,15 +1960,7 @@
       // Allerede i redigeringsmodus? Da bobler klikket fra input-et (f.eks. spinner-
       // pilene) opp hit — ikke gjenskap feltet, ellers nullstilles verdien.
       if (div.querySelector('input')) return;
-      const input = document.createElement('input');
-      input.type = 'number';
-      input.min = '0';
-      input.step = '1';
-      input.value = String(Math.round(cornerZ));
-      input.style.cssText = DIM_INPUT_CSS;
-      div.replaceChildren(input);
-      input.focus();
-      input.select();
+      const input = startEditingLabel(div, 'Z', cornerZ, '0');
 
       const commit = () => {
         const newCornerZ = Math.max(0, Number(input.value) || 0);
@@ -1536,13 +1986,11 @@
       });
     });
 
-    const obj = new CSS2DObject(div);
-    obj.position.copy(threePos);
-    dimensionRoot.add(obj);
+    return div;
   }
 
   /** Flytende "Rediger plantegning"-knapp over sketch-figurer. */
-  function addEditSketchButton(shapeId: string, threePos: THREE.Vector3) {
+  function createEditSketchButton(shapeId: string): HTMLButtonElement {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'akse-edit-sketch-btn';
@@ -1568,9 +2016,7 @@
     });
     btn.addEventListener('pointerdown', (e) => e.stopPropagation());
 
-    const obj = new CSS2DObject(btn);
-    obj.position.copy(threePos);
-    dimensionRoot.add(obj);
+    return btn;
   }
 
   function updateGizmo() {
@@ -1604,8 +2050,34 @@
     const s = store.selectedShapes()[0];
     const p = gizmoTarget.position;
     const r = gizmoTarget.rotation;
+
+    // Pilene flytter i alle tre retninger, så her kan figuren også lande
+    // oppå noe. Snappen regnes på bevegelsen fra der draget startet, og det
+    // snappede tallet skrives som det er — ville det gått gjennom
+    // heltallsrundingen under, ville kontakten blitt brutt igjen.
+    let posisjon: [number, number, number] = [
+      Math.round(p.x),
+      Math.round(-p.z),
+      Math.round(p.y),
+    ];
+    if (gizmoStartPos) {
+      const delta = applySnap(
+        [
+          posisjon[0] - gizmoStartPos[0],
+          posisjon[1] - gizmoStartPos[1],
+          posisjon[2] - gizmoStartPos[2],
+        ],
+        [0, 1, 2],
+      );
+      posisjon = [
+        gizmoStartPos[0] + delta[0],
+        gizmoStartPos[1] + delta[1],
+        gizmoStartPos[2] + delta[2],
+      ];
+    }
+
     store.updateShape(s.id, {
-      position: [Math.round(p.x), Math.round(-p.z), Math.round(p.y)],
+      position: posisjon,
       rotation: [
         Math.round(THREE.MathUtils.radToDeg(r.x)),
         Math.round(THREE.MathUtils.radToDeg(r.z)),
@@ -1620,8 +2092,27 @@
       viewsMenuOpen = false;
       return;
     }
-    // Visnings-tastene skal ikke fyre mens en modal eier tastaturet.
-    if (!e.ctrlKey && !e.metaKey && !e.altKey && !store.shortcutsOpen && !document.querySelector('.modal-backdrop')) {
+    if (e.key === 'Escape' && measureMode) {
+      // Første Esc avbryter punktet man holder på med, neste lukker verktøyet
+      // og rydder bort målene.
+      if (measurePending) {
+        measurePending = null;
+        renderMeasurements();
+      } else {
+        exitMeasureMode();
+      }
+      return;
+    }
+    if ((e.key === 'd' || e.key === 'D') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      toggleMeasureMode();
+      return;
+    }
+    // Er en modal åpen, eier den tastaturet. Uten dette traff T og R også
+    // gizmoen bak Plantegning og Tegning, som begge bruker de tastene selv.
+    if (store.shortcutsOpen || document.querySelector('.modal-backdrop')) return;
+
+    if (!e.ctrlKey && !e.metaKey && !e.altKey) {
       const view = STANDARD_VIEWS.find((v) => v.key === e.key);
       if (view) {
         e.preventDefault();
@@ -1786,10 +2277,94 @@
     const compiled = csgEngine.compile(shapes);
     for (const c of compiled) {
       if (c.mesh) {
-        c.mesh.userData = { groupId: c.groupId, shapeIds: c.shapeIds };
+        // Behold det csgEngine alt har satt (isHoleGhost) — det avgjør både
+        // overlapp-markeringen under og hva STL-eksporten tar med.
+        c.mesh.userData = { ...c.mesh.userData, groupId: c.groupId, shapeIds: c.shapeIds };
         shapeRoot.add(c.mesh);
       }
     }
+
+    updateOverlapMarkers();
+  }
+
+  // ── Overlapp mellom et løst hull og en figur ──────────────────────────────
+  // Et hull som ennå ikke er gruppert viser bare hvor hullet *ligger*. Det som
+  // er interessant er hvor det kommer til å bite: sonen der hullet og figuren
+  // deler plass. Den markeres med en ramme og en svak tone, så man ser hvor
+  // mye av figuren som faktisk blir borte før man grupperer.
+  //
+  // Sonen er snittet av de aksejusterte boksene, ikke den ekte CSG-skjæringen.
+  // En ekte skjæring måtte regnes om for hver eneste musebevegelse mens hullet
+  // dras, og det er nøyaktig det vi ikke kan be de gamle maskinene om.
+
+  const OVERLAP_COLOR = 0xf59e0b;
+  /** Under dette er det berøring, ikke overlapp — ingen grunn til å markere. */
+  const MIN_OVERLAP_MM = 0.05;
+
+  function clearOverlapMarkers() {
+    if (!overlapRoot) return;
+    while (overlapRoot.children.length > 0) {
+      const c = overlapRoot.children[0] as THREE.Mesh;
+      overlapRoot.remove(c);
+      c.geometry?.dispose();
+      (c.material as THREE.Material)?.dispose?.();
+    }
+  }
+
+  function updateOverlapMarkers() {
+    clearOverlapMarkers();
+    if (!overlapRoot || !shapeRoot) return;
+
+    // Ingen løse hull → ingenting å markere, og ingen grunn til å måle noe.
+    const ghosts = shapeRoot.children.filter((c) => c.userData?.isHoleGhost);
+    if (ghosts.length === 0) return;
+
+    const faste = shapeRoot.children.filter((c) => !c.userData?.isHoleGhost);
+    if (faste.length === 0) return;
+
+    const bokser = (liste: THREE.Object3D[]) =>
+      liste.map((o) => new THREE.Box3().setFromObject(o)).filter((b) => !b.isEmpty());
+
+    for (const hull of bokser(ghosts)) {
+      for (const fast of bokser(faste)) {
+        const snitt = hull.clone().intersect(fast);
+        if (snitt.isEmpty()) continue;
+        const str = snitt.getSize(new THREE.Vector3());
+        if (str.x < MIN_OVERLAP_MM || str.y < MIN_OVERLAP_MM || str.z < MIN_OVERLAP_MM) continue;
+        addOverlapMarker(snitt, str);
+      }
+    }
+  }
+
+  function addOverlapMarker(box: THREE.Box3, size: THREE.Vector3) {
+    const senter = box.getCenter(new THREE.Vector3());
+
+    const fyll = new THREE.Mesh(
+      new THREE.BoxGeometry(size.x, size.y, size.z),
+      new THREE.MeshBasicMaterial({
+        color: OVERLAP_COLOR,
+        transparent: true,
+        opacity: 0.14,
+        depthTest: false,
+        depthWrite: false,
+      }),
+    );
+    fyll.position.copy(senter);
+    fyll.renderOrder = 4;
+    overlapRoot.add(fyll);
+
+    const ramme = new THREE.LineSegments(
+      new THREE.EdgesGeometry(fyll.geometry),
+      new THREE.LineBasicMaterial({
+        color: OVERLAP_COLOR,
+        transparent: true,
+        opacity: 0.95,
+        depthTest: false,
+      }),
+    );
+    ramme.position.copy(senter);
+    ramme.renderOrder = 5;
+    overlapRoot.add(ramme);
   }
 </script>
 
@@ -1809,6 +2384,10 @@
         {/if}
       </div>
     </div>
+  {/if}
+
+  {#if measureMode}
+    <div class="place-hint measure-hint">{config.texts.sceneMeasureHint}</div>
   {/if}
 
   {#if store.pendingShapeKind}
@@ -1852,6 +2431,31 @@
         <i class="fa-solid fa-expand icon" aria-hidden="true"></i>
         <span class="label">{config.texts.sceneViewFit}</span>
       </button>
+
+      <button
+        type="button"
+        class="home-btn"
+        class:on={measureMode}
+        onclick={toggleMeasureMode}
+        title={interpolate(config.texts.sceneMeasureTooltip, { key: 'D' })}
+        aria-label={config.texts.sceneMeasure}
+        aria-pressed={measureMode}
+      >
+        <i class="fa-solid fa-ruler icon" aria-hidden="true"></i>
+        <span class="label">{config.texts.sceneMeasure}</span>
+      </button>
+
+      {#if measurements.length > 0 || measurePending}
+        <button
+          type="button"
+          class="home-btn"
+          onclick={clearMeasurements}
+          title={config.texts.sceneMeasureClear}
+          aria-label={config.texts.sceneMeasureClear}
+        >
+          <i class="fa-solid fa-xmark icon" aria-hidden="true"></i>
+        </button>
+      {/if}
 
       <div class="views-menu-anchor">
         <button
@@ -1977,6 +2581,14 @@
                 onclick={() => setMoveSnap(mm)}
               >{mm} mm</button>
             {/each}
+            <button
+              type="button"
+              class="snap-pill"
+              class:active={snapToFaces}
+              onclick={() => (snapToFaces = !snapToFaces)}
+              title={config.texts.sceneSnapFacesTooltip}
+              aria-pressed={snapToFaces}
+            >{config.texts.sceneSnapFaces}</button>
           </div>
         {/if}
       </div>
@@ -2086,6 +2698,14 @@
   .home-btn:hover { color: var(--primary-color, #2563eb); }
   .home-btn:active { transform: scale(0.95); }
   .home-btn .icon { font-size: 14px; line-height: 1; }
+  /* Måleverktøyet er en modus, ikke en handling — den må se påslått ut. */
+  .home-btn.on {
+    background: #7c3aed;
+    border-color: #7c3aed;
+    color: white;
+    box-shadow: 0 2px 8px rgba(124, 58, 237, 0.35);
+  }
+  .home-btn.on:hover { color: white; }
 
   /* Hjem / Tilpass / Visninger står som én rad; verktøypanelet til høyre. */
   .view-row {
@@ -2307,7 +2927,10 @@
   }
   .place-hint {
     position: absolute;
-    top: 12px;
+    /* Under knapperaden, ikke oppå den — og aldri i veien for et klikk:
+       stripen er en forklaring, ikke noe man skal trykke på. */
+    top: 62px;
+    pointer-events: none;
     left: 50%;
     transform: translateX(-50%);
     background: var(--primary-color, #2563eb);
@@ -2320,6 +2943,8 @@
     box-shadow: var(--akse-shadow-md, 0 2px 6px rgba(0, 0, 0, 0.2));
     animation: akse-hint-in 0.25s cubic-bezier(0.34, 1.3, 0.64, 1);
   }
+  /* Måle-stripen bruker verktøyets egen farge, ikke primærfargen. */
+  .place-hint.measure-hint { background: #7c3aed; }
   @keyframes akse-hint-in {
     from { opacity: 0; transform: translateX(-50%) translateY(-8px); }
     to { opacity: 1; transform: translateX(-50%) translateY(0); }

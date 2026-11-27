@@ -27,6 +27,17 @@
     { id: 'polygon',     labelKey: 'plantegningPolygon',     icon: '⬡', shortcut: 'P' },
   ];
 
+  // ⌘ på Mac, Ctrl ellers — samme avgjørelse som hurtigtast-panelet gjør.
+  // Brikkene står ved siden av Grupper/Avgrupper og Angre/Gjør om, så
+  // tastene er like synlige som verktøyenes.
+  const isMac =
+    typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+  const mod = isMac ? '⌘' : 'Ctrl+';
+  const KEY_GROUP = `${mod}G`;
+  const KEY_UNGROUP = `${mod}⇧G`;
+  const KEY_UNDO = `${mod}Z`;
+  const KEY_REDO = `${mod}⇧Z`;
+
   function activate(id: typeof tools[number]['id']) {
     store.activeTool = id;
     if (id !== 'select') store.deselectAll();
@@ -72,7 +83,9 @@
     disabled={!canGroup}
     title={canGroup ? config.texts.plantegningGroupTooltip : config.texts.plantegningGroupDisabledTooltip}
   >
-    <span class="icon"><i class="fa-solid fa-object-group" aria-hidden="true"></i></span> {config.texts.plantegningGroup}
+    <span class="icon"><i class="fa-solid fa-object-group" aria-hidden="true"></i></span>
+    <span class="label">{config.texts.plantegningGroup}</span>
+    <kbd class="shortcut">{KEY_GROUP}</kbd>
   </button>
 
   <button
@@ -80,7 +93,9 @@
     disabled={!canUngroup}
     title={canUngroup ? config.texts.plantegningUngroupTooltip : config.texts.plantegningUngroupDisabledTooltip}
   >
-    <span class="icon"><i class="fa-solid fa-object-ungroup" aria-hidden="true"></i></span> {config.texts.plantegningUngroup}
+    <span class="icon"><i class="fa-solid fa-object-ungroup" aria-hidden="true"></i></span>
+    <span class="label">{config.texts.plantegningUngroup}</span>
+    <kbd class="shortcut">{KEY_UNGROUP}</kbd>
   </button>
 
   {#if inputMode === 'touch'}
@@ -95,10 +110,14 @@
   <hr />
 
   <button onclick={() => store.undo()} disabled={!store.canUndo}>
-    <span class="icon"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i></span> {config.texts.topbarUndo}
+    <span class="icon"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i></span>
+    <span class="label">{config.texts.topbarUndo}</span>
+    <kbd class="shortcut">{KEY_UNDO}</kbd>
   </button>
   <button onclick={() => store.redo()} disabled={!store.canRedo}>
-    <span class="icon"><i class="fa-solid fa-rotate-right" aria-hidden="true"></i></span> {config.texts.topbarRedo}
+    <span class="icon"><i class="fa-solid fa-rotate-right" aria-hidden="true"></i></span>
+    <span class="label">{config.texts.topbarRedo}</span>
+    <kbd class="shortcut">{KEY_REDO}</kbd>
   </button>
 </div>
 

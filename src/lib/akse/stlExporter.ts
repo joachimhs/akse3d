@@ -28,6 +28,10 @@ function collectMeshes(compiled: CompiledMesh[]): THREE.Mesh[] {
   const ut: THREE.Mesh[] = [];
   for (const c of compiled) {
     c.mesh?.traverse((o) => {
+      // Hull som ikke er trukket fra noe vises som røde ghosts i scenen. De er
+      // ikke materiale, og skal ikke bli en klump i utskriften — da ville et
+      // hull man glemte å gruppere kommet ut som en solid kloss.
+      if (o.userData?.isHoleGhost) return;
       if ((o as THREE.Mesh).isMesh) ut.push(o as THREE.Mesh);
     });
   }

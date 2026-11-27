@@ -227,7 +227,10 @@
     position: relative;
     width: 100%;
     aspect-ratio: 1 / 1;
-    flex: 0 0 auto;
+    /* Kan krympe når kolonnen er trang, så egenskapene ikke blir klemt bort
+       — samme oppførsel som PlantegningPreview3D. */
+    flex: 0 1 auto;
+    min-height: 100px;
     border: 1px solid var(--border-color, #e3e8f0);
     border-radius: var(--akse-radius-md, 12px);
     overflow: hidden;
@@ -256,5 +259,13 @@
     align-items: flex-end;
     color: #fca5a5;
     font-size: 12px;
+  }
+  /* Lav skjermhøyde: en lav, bred rute i stedet for et kvadrat, så
+     egenskapene får plassen. Samme grep som i Plantegning. */
+  @media (max-height: 900px) {
+    .preview3d {
+      aspect-ratio: auto;
+      height: clamp(110px, 20vh, 170px);
+    }
   }
 </style>

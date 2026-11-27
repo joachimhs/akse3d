@@ -87,6 +87,23 @@
       ],
     },
     {
+      title: t.shortcutsSectionMeasure,
+      rows: [
+        { keys: 'D', desc: t.shortcutsMeasureToggle },
+        { keys: 'Esc', desc: t.shortcutsMeasureClear },
+        { keys: t.shortcutsKeyAlt, desc: t.shortcutsSnapOff },
+      ],
+    },
+    {
+      title: t.shortcutsSectionDrawing,
+      rows: [
+        { keys: 'T', desc: t.scribbleDraw },
+        { keys: 'V', desc: t.scribbleErase },
+        { keys: `${mod}+Z`, desc: t.topbarUndo },
+        { keys: `${mod}+Shift+Z`, desc: t.topbarRedo },
+      ],
+    },
+    {
       title: t.shortcutsSectionBlueprint,
       rows: [
         { keys: 'V', desc: t.plantegningSelectTool },
