@@ -19,6 +19,17 @@ export interface CompiledMesh {
   groupId: string | null;
   mesh: THREE.Mesh | null;
   shapeIds: string[];
+  /**
+   * Punktet geometrien er bygget rundt, i brukerens rom. Meshen plasseres her
+   * av scenen.
+   *
+   * Geometrien bakes relativt til dette punktet, ikke i verdenskoordinater.
+   * Da endrer ikke en ren flytting formen i det hele tatt: hash-en blir den
+   * samme, cachen treffer, og det eneste som skjer er at meshen settes et
+   * annet sted. Før dette kostet hver flytting en full CSG-operasjon — for en
+   * gruppe med tekst halvannet sekund per gang.
+   */
+  origin: [number, number, number];
 }
 
 /** Context-nøkkel for den delte CsgEngine-instansen (scene-visning + STL-eksport). */
@@ -119,11 +130,17 @@ export class CsgEngine {
     const seenKeys = new Set<string>();
 
     for (const [key, groupShapes] of groups) {
-      const hash = hashGroup(groupShapes);
+      // Origo: posisjonen til den første figuren etter id. Et hvilket som helst
+      // punkt som følger gruppa duger — poenget er at hash-en under regnes
+      // relativt til det, så en ren flytting ikke ser ut som en ny form.
+      const origin = groupOrigin(groupShapes);
+      const hash = hashGroup(groupShapes, origin);
       seenKeys.add(hash);
 
       const cached = this.cache.get(hash);
       if (cached) {
+        // Samme form, nytt sted: flytt den i stedet for å regne den ut igjen.
+        cached.origin = origin;
         result.push(cached);
         continue;
       }
@@ -131,6 +148,7 @@ export class CsgEngine {
       const compiled = this.compileGroup(
         groupShapes[0].groupId,
         groupShapes,
+        origin,
       );
       this.cache.set(hash, compiled);
       result.push(compiled);
@@ -148,7 +166,11 @@ export class CsgEngine {
     return result;
   }
 
-  private compileGroup(groupId: string | null, shapes: Shape[]): CompiledMesh {
+  private compileGroup(
+    groupId: string | null,
+    shapes: Shape[],
+    origin: [number, number, number],
+  ): CompiledMesh {
     const solids = shapes.filter((s) => s.mode === 'solid');
     const holes = shapes.filter((s) => s.mode === 'hole');
     const shapeIds = shapes.map((s) => s.id);
@@ -157,26 +179,26 @@ export class CsgEngine {
     // vis hullene som halv-transparente røde ghosts. De har ingenting å trekkes
     // fra ennå, men skal ikke bli usynlige.
     if (solids.length === 0) {
-      if (holes.length === 0) return { groupId, mesh: null, shapeIds };
+      if (holes.length === 0) return { groupId, mesh: null, shapeIds, origin };
       const ghostGroup = new THREE.Group();
       ghostGroup.userData.isHoleGhost = true;
       for (const h of holes) {
-        const brush = this.makeBrush(h);
+        const brush = this.makeBrush(h, origin);
         if (!brush) continue;
         ghostGroup.add(makeHoleGhost((brush as any).geometry.clone()));
         (brush as any).geometry.dispose();
       }
-      if (ghostGroup.children.length === 0) return { groupId, mesh: null, shapeIds };
+      if (ghostGroup.children.length === 0) return { groupId, mesh: null, shapeIds, origin };
       // Group castes til Mesh: CompiledMesh.mesh er typet Mesh, og resten av
       // koden traverserer uansett.
-      return { groupId, mesh: ghostGroup as unknown as THREE.Mesh, shapeIds };
+      return { groupId, mesh: ghostGroup as unknown as THREE.Mesh, shapeIds, origin };
     }
 
-    const solidBrushes = solids.map((s) => this.makeBrush(s)).filter(Boolean) as Brush[];
-    const holeBrushes = holes.map((s) => this.makeBrush(s)).filter(Boolean) as Brush[];
+    const solidBrushes = solids.map((s) => this.makeBrush(s, origin)).filter(Boolean) as Brush[];
+    const holeBrushes = holes.map((s) => this.makeBrush(s, origin)).filter(Boolean) as Brush[];
 
     if (solidBrushes.length === 0) {
-      return { groupId, mesh: null, shapeIds };
+      return { groupId, mesh: null, shapeIds, origin };
     }
 
     try {
@@ -240,7 +262,7 @@ export class CsgEngine {
       for (const b of holeBrushes) (b as any).geometry.dispose();
       for (const b of intermediates) (b as any).geometry.dispose();
 
-      return { groupId, mesh, shapeIds };
+      return { groupId, mesh, shapeIds, origin };
     } catch (err) {
       const kindSummary = shapes.map((s) => s.kind).join('+');
       console.warn(
@@ -263,7 +285,7 @@ export class CsgEngine {
       });
       for (const s of solids) {
         try {
-          const fbBrush = this.makeBrush(s);
+          const fbBrush = this.makeBrush(s, origin);
           if (fbBrush) {
             const mesh = new THREE.Mesh((fbBrush as any).geometry.clone(), material);
             fallbackGroup.add(mesh);
@@ -278,14 +300,22 @@ export class CsgEngine {
       // Enklest: returner Group som om det var en mesh (CompiledMesh.mesh er typed THREE.Mesh,
       // men vi caster). SceneCanvas legger den bare til shapeRoot — fungerer for Group også.
       const fakeMesh = fallbackGroup as unknown as THREE.Mesh;
-      return { groupId, mesh: fakeMesh, shapeIds };
+      return { groupId, mesh: fakeMesh, shapeIds, origin };
     }
   }
 
-  private makeBrush(shape: Shape): Brush | null {
+  private makeBrush(shape: Shape, origin: [number, number, number]): Brush | null {
     const geom = buildShapeGeometry(shape);
     if (!geom) return null;
-    const transformed = applyTransform(geom, shape);
+    const flyttet: Shape = {
+      ...shape,
+      position: [
+        shape.position[0] - origin[0],
+        shape.position[1] - origin[1],
+        shape.position[2] - origin[2],
+      ],
+    };
+    const transformed = applyTransform(geom, flyttet);
     geom.dispose();
     const brush = new (Brush as any)(transformed) as Brush;
     (brush as any).updateMatrixWorld();
@@ -399,12 +429,19 @@ function makeGeometryBrush(geometry: THREE.BufferGeometry): Brush {
  * Stabil hash av en gruppe-shapes basert på deres innhold.
  * Lik hash = lik output (cache hit).
  */
-function hashGroup(shapes: Shape[]): string {
+function groupOrigin(shapes: Shape[]): [number, number, number] {
+  const første = [...shapes].sort((a, b) => a.id.localeCompare(b.id))[0];
+  return [...første.position] as [number, number, number];
+}
+
+function hashGroup(shapes: Shape[], origin: [number, number, number]): string {
+  const rel = (p: [number, number, number]) =>
+    [p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]].join(',');
   const parts = [...shapes]
     .sort((a, b) => a.id.localeCompare(b.id))
     .map((s) => {
       // color inkluderes i hash så fargeendring trigger cache-miss og nytt material
-      const base = `${s.id}|${s.kind}|${s.mode}|${s.color}|${s.position.join(',')}|${s.rotation.join(',')}|${s.size.join(',')}`;
+      const base = `${s.id}|${s.kind}|${s.mode}|${s.color}|${rel(s.position)}|${s.rotation.join(',')}|${s.size.join(',')}`;
       if (s.kind === 'text') {
         return `${base}|${s.text}|${s.textHeight ?? ''}`;
       }

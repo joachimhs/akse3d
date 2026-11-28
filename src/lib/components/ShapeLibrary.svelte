@@ -48,12 +48,17 @@
     pyramid: '<path class="f-mid" d="M32 8 54 48H10z"/><path class="f-dark" d="M32 8 54 48 32 42z"/>',
     wedge: '<path class="f-mid" d="M10 50V22l44 28z"/><path class="f-dark" d="M10 50h44L10 22z" opacity=".45"/>',
     torus: '<path class="f-mid" fill-rule="evenodd" d="M32 10a22 22 0 1 0 0 44 22 22 0 0 0 0-44Zm0 13a9 9 0 1 1 0 18 9 9 0 0 1 0-18Z"/>',
+    // Halvkule: kuppel med flat bunnstrek.
+    hemisphere: '<path class="f-mid" d="M8 44a24 24 0 0 1 48 0z"/><path class="f-light" d="M20 30a14 10 0 0 1 14-8 24 24 0 0 0-14 8z"/><rect class="f-dark" x="8" y="44" width="48" height="6" rx="3"/>',
+    // Flat smultring: ring sett på skrå, med flat bunn.
+    halfTorus: '<path class="f-mid" d="M32 18c13 0 24 6 24 14v6c0 2-11 6-24 6S8 40 8 38v-6c0-8 11-14 24-14Zm0 10c-6 0-10 2-10 4s4 4 10 4 10-2 10-4-4-4-10-4Z"/><ellipse class="f-light" cx="32" cy="32" rx="24" ry="13" opacity=".35"/><rect class="f-dark" x="8" y="38" width="48" height="6" rx="3"/>',
   };
 
   // Hotkeys: forbokstavene kolliderer (Kube/Kule/Kjegle/Kile,
   // Sylinder/Smultring), så hver figur har fått en distinkt bokstav.
   // Opptatt ellers: T og R av scene-snarveiene (flytt/roter gizmo), H av
-  // solid/hull, F og 0–4 av visningene, og G/L/E av tegneverktøyene over.
+  // solid/hull, F og 0–4 av visningene, D av måleverktøyet, og G/L/E av
+  // tegneverktøyene over.
   const primitives: Figure[] = [
     { kind: 'box',      labelKey: 'shapeBox',      svg: shapeSvgs.box,      hotkey: 'K' },
     { kind: 'cylinder', labelKey: 'shapeCylinder',  svg: shapeSvgs.cylinder, hotkey: 'S' },
@@ -62,6 +67,8 @@
     { kind: 'pyramid',  labelKey: 'shapePyramid',   svg: shapeSvgs.pyramid,  hotkey: 'P' },
     { kind: 'wedge',    labelKey: 'shapeWedge',     svg: shapeSvgs.wedge,    hotkey: 'I' },
     { kind: 'torus',    labelKey: 'shapeTorus',     svg: shapeSvgs.torus,    hotkey: 'M' },
+    { kind: 'hemisphere', labelKey: 'shapeHemisphere', svg: shapeSvgs.hemisphere, hotkey: 'A' },
+    { kind: 'halfTorus',  labelKey: 'shapeHalfTorus',  svg: shapeSvgs.halfTorus,  hotkey: 'O' },
   ];
 
   function handleHotkey(e: KeyboardEvent) {

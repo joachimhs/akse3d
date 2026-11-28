@@ -236,7 +236,7 @@
 
   <button
     type="button"
-    class="tool-btn lang-toggle"
+    class="tool-button lang-button"
     onclick={() => config.setLocale(config.locale === 'no' ? 'en' : 'no')}
     title={config.texts.topbarLanguageToggle}
     aria-label={config.texts.topbarLanguageToggle}
@@ -281,6 +281,10 @@
     padding: 0 1rem;
     width: 100%;
     height: 100%;
+    /* Uten denne legger paddingen seg utenpå de 100 %, og det siste
+       elementet — språkknappen — havner utenfor kanten og blir klippet.
+       Vi kan ikke regne med at hosten har satt border-box globalt. */
+    box-sizing: border-box;
   }
 
   .akse-logo {
@@ -462,6 +466,26 @@
   .theme-label {
     font-size: 0.8rem;
     letter-spacing: 0.01em;
+  }
+
+  /* Språkknappen står ved siden av tema-knappen og skal se ut som en av dem.
+     Fast bredde, så den ikke hopper når teksten bytter mellom EN og NO. */
+  .lang-button {
+    width: auto;
+    min-width: 44px;
+    height: 30px;
+    padding: 0 0.6rem;
+    border: 1px solid var(--border-color);
+    border-radius: 999px;
+    background: var(--bg-secondary, #f4f6fb);
+    font-size: 0.78rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+  }
+  .lang-button:hover:not(:disabled) {
+    border-color: var(--primary-color);
+    background: var(--akse-tint, var(--primary-light-bg));
+    color: var(--primary-color);
   }
 
   .dirty-dot {

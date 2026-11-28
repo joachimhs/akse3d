@@ -39,6 +39,8 @@
         { keys: 'P', desc: t.shapePyramid },
         { keys: 'I', desc: t.shapeWedge },
         { keys: 'M', desc: t.shapeTorus },
+        { keys: 'A', desc: t.shapeHemisphere },
+        { keys: 'O', desc: t.shapeHalfTorus },
         { keys: 'Esc', desc: t.shortcutsCancelPlacement },
       ],
     },
@@ -47,6 +49,7 @@
       rows: [
         { keys: 'T', desc: t.shortcutsGizmoMove },
         { keys: 'R', desc: t.shortcutsGizmoRotate },
+        { keys: 'Y', desc: t.sceneResize },
         { keys: 'H', desc: t.transformToggleSolidHole },
         { keys: t.shortcutsKeyArrows, desc: t.shortcutsNudge },
         { keys: t.shortcutsKeyShiftArrows, desc: t.shortcutsNudgeZ },

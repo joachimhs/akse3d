@@ -24,15 +24,25 @@ export interface ExportResult {
  * ELLER en Group (hull-ghosts og CSG-fallbacken pakker flere mesher), så vi må
  * traversere — ellers er `.geometry` undefined.
  */
-function collectMeshes(compiled: CompiledMesh[]): THREE.Mesh[] {
-  const ut: THREE.Mesh[] = [];
+interface ExportPart {
+  mesh: THREE.Mesh;
+  /** Hvor gruppa står, i three-rom. Geometrien er bygget relativt til dette. */
+  offset: THREE.Vector3;
+}
+
+function collectMeshes(compiled: CompiledMesh[]): ExportPart[] {
+  const ut: ExportPart[] = [];
   for (const c of compiled) {
+    // Geometrien er bygget rundt gruppas origo. Forskyvningen leses her, fra
+    // CompiledMesh, og ikke fra mesh.position: eksporten skal ikke være
+    // avhengig av at en scene har plassert meshene først.
+    const offset = new THREE.Vector3(c.origin[0], c.origin[2], -c.origin[1]);
     c.mesh?.traverse((o) => {
       // Hull som ikke er trukket fra noe vises som røde ghosts i scenen. De er
       // ikke materiale, og skal ikke bli en klump i utskriften — da ville et
       // hull man glemte å gruppere kommet ut som en solid kloss.
       if (o.userData?.isHoleGhost) return;
-      if ((o as THREE.Mesh).isMesh) ut.push(o as THREE.Mesh);
+      if ((o as THREE.Mesh).isMesh) ut.push({ mesh: o as THREE.Mesh, offset });
     });
   }
   return ut;
@@ -51,9 +61,9 @@ export function validateForExport(
   }
 
   const overall = new THREE.Box3();
-  for (const m of meshes) {
-    m.geometry.computeBoundingBox();
-    overall.union(m.geometry.boundingBox!);
+  for (const { mesh, offset } of meshes) {
+    mesh.geometry.computeBoundingBox();
+    overall.union(mesh.geometry.boundingBox!.clone().translate(offset));
   }
   const [w, d, h] = workplaneSize;
   const min = overall.min;
@@ -103,11 +113,16 @@ export function exportProjectToSTL(compiled: CompiledMesh[]): ExportResult {
   // en reparasjon som kan tette hull. Rydd opp her, i eksporten, så den
   // interaktive visningen slipper kostnaden.
   const scene = new THREE.Scene();
-  const eksporterte: THREE.BufferGeometry[] = [];
-  for (const m of meshes) {
-    const klone = m.clone();
-    klone.geometry = makeManifold(m.geometry).geometry;
-    eksporterte.push(klone.geometry);
+  // Klonene beholder meshens posisjon (gruppas origo), og STLExporter baker
+  // matrixWorld inn i verteksene — så de havner riktig i filen.
+  const eksporterte: THREE.Mesh[] = [];
+  for (const { mesh, offset } of meshes) {
+    const klone = mesh.clone();
+    klone.geometry = makeManifold(mesh.geometry).geometry;
+    // Legg til, ikke overskriv: en mesh inne i en gruppe kan ha sin egen
+    // lokale posisjon.
+    klone.position.add(offset);
+    eksporterte.push(klone);
     scene.add(klone);
   }
   // Three.js-scenen er Y-opp; STL/slicer-rom (og brukerens koordinatsystem) er
@@ -126,12 +141,13 @@ export function exportProjectToSTL(compiled: CompiledMesh[]): ExportResult {
   // splittet trekanter.
   let triangleCount = 0;
   const overall = new THREE.Box3();
-  for (const g of eksporterte) {
+  for (const m of eksporterte) {
+    const g = m.geometry;
     const idx = g.index;
     const pos = g.attributes.position;
     triangleCount += (idx ? idx.count : pos.count) / 3;
     g.computeBoundingBox();
-    overall.union(g.boundingBox!);
+    overall.union(g.boundingBox!.clone().translate(m.position));
   }
 
   // Swap Three.js (X, Y=opp, Z) → bruker-rom (X, Y, Z=opp) for utgående bounds.

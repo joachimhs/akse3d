@@ -4,6 +4,13 @@
   import { getContext } from 'svelte';
   import { ProjectStore, STORE_CONTEXT_KEY } from '$lib/akse/ProjectStore.svelte';
   import { DEFAULT_COLORS } from '$lib/models';
+  import {
+    normalizeRadialCount,
+    DEFAULT_RADIAL_COUNT,
+    MIN_RADIAL_COUNT,
+    MAX_RADIAL_COUNT,
+    type RadialAxis,
+  } from '$lib/akse/radialArray';
   import { getAkseConfig } from '$lib/config';
   import { interpolate, type AkseTexts } from '$lib/texts';
 
@@ -13,6 +20,28 @@
 
   const selected = $derived(store.selectedShapes());
   const single = $derived(selected.length === 1 ? selected[0] : null);
+
+  // ── Rund kopiering ────────────────────────────────────────────────────────
+  // Kopiene legges rundt midten av platen, ikke rundt utvalget: det man lager
+  // slik er snøkrystaller, stjerner og kranser, der ett element gjentas rundt
+  // en felles midte.
+  let radialCount = $state(DEFAULT_RADIAL_COUNT);
+  // Z som standard: en krans som ligger flatt på platen er det vanligste.
+  let radialAxis = $state<RadialAxis>(2);
+
+  function applyRadial() {
+    radialCount = normalizeRadialCount(Number(radialCount));
+    store.radialCopySelected(radialCount, radialAxis);
+  }
+
+  // ── Navn på flaten ────────────────────────────────────────────────────────
+  let faceText = $state('');
+
+  function applyFaceText(relief: 'engraved' | 'raised') {
+    if (!single || !faceText.trim()) return;
+    store.addTextOnFace(single.id, faceText, relief);
+    faceText = '';
+  }
 
   function patch(field: 'position' | 'rotation' | 'size', axis: 0 | 1 | 2, value: number) {
     if (!single) return;
@@ -99,6 +128,9 @@
   function patchGroupCornerPosition(axis: 0 | 1 | 2, newCorner: number) {
     if (!groupBox) return;
     const oldCorner = axis === 0 ? groupBox.minX : axis === 1 ? groupBox.minY : groupBox.minZ;
+    // Under platen går ikke: storen ville løftet hver figur for seg, og da
+    // skled figurene i gruppen fra hverandre i stedet for å følge hverandre.
+    if (axis === 2) newCorner = Math.max(0, newCorner);
     const delta = newCorner - oldCorner;
     if (delta === 0) return;
     for (const s of selected) {
@@ -251,6 +283,28 @@
   {:else if single}
     <div class="panel-header">{config.texts.transformPropertiesHeader}</div>
 
+    <!-- Solid/hull står øverst: det avgjør om figuren legger til eller fjerner
+         materiale, og er dermed noe av det viktigste å se med én gang. Nede
+         i panelet ble den borte bak størrelse, skalering og farge. -->
+    <div class="prop-section">
+      <h4 class="property-label">{config.texts.transformModeLabel} <span class="hotkey-hint">{config.texts.transformModeHotkey}</span></h4>
+      <label class="toggle-row mode-toggle-row">
+        <span class="mode-option" class:active={single.mode === 'solid'}>{config.texts.transformSolid}</span>
+        <button
+          type="button"
+          class="toggle-switch"
+          class:on={single.mode === 'hole'}
+          aria-label={config.texts.transformToggleSolidHole}
+          aria-pressed={single.mode === 'hole'}
+          onclick={() => patchMode(single.mode === 'hole' ? 'solid' : 'hole')}
+        >
+          <span class="toggle-slider"></span>
+        </button>
+        <span class="mode-option" class:active={single.mode === 'hole'}>{config.texts.transformHole}</span>
+      </label>
+    </div>
+
+
     {#if single.kind === 'text'}
       <div class="prop-section">
         <h4 class="property-label">{config.texts.transformText}</h4>
@@ -354,7 +408,7 @@
     <div class="prop-section">
       <h4 class="property-label">{config.texts.transformSizeLabel}</h4>
       <div class="vec3">
-        {#each ['B', 'D', 'H'] as axis, i}
+        {#each [config.texts.dimWidthShort, config.texts.dimDepthShort, config.texts.dimHeightShort] as axis, i}
           {@const sketchLocked = single.kind === 'sketch' && (i === 0 || i === 1)}
           <div class="dim-field">
             <label for="size-{axis}">{axis}</label>
@@ -433,24 +487,6 @@
     </div>
 
     <div class="prop-section">
-      <h4 class="property-label">{config.texts.transformModeLabel} <span class="hotkey-hint">{config.texts.transformModeHotkey}</span></h4>
-      <label class="toggle-row mode-toggle-row">
-        <span class="mode-option" class:active={single.mode === 'solid'}>{config.texts.transformSolid}</span>
-        <button
-          type="button"
-          class="toggle-switch"
-          class:on={single.mode === 'hole'}
-          aria-label={config.texts.transformToggleSolidHole}
-          aria-pressed={single.mode === 'hole'}
-          onclick={() => patchMode(single.mode === 'hole' ? 'solid' : 'hole')}
-        >
-          <span class="toggle-slider"></span>
-        </button>
-        <span class="mode-option" class:active={single.mode === 'hole'}>{config.texts.transformHole}</span>
-      </label>
-    </div>
-
-    <div class="prop-section">
       <h4 class="property-label">{config.texts.transformColorLabel}</h4>
       <div class="color-grid">
         {#each DEFAULT_COLORS as c}
@@ -474,8 +510,58 @@
         aria-label={config.texts.transformCustomColor}
       />
     </div>
+
+    {#if single.kind !== 'text'}
+      <div class="prop-section">
+        <h4 class="property-label">{config.texts.transformEngraveLabel}</h4>
+        <input
+          type="text"
+          class="dim-input text-field"
+          bind:value={faceText}
+          placeholder={config.texts.transformEngravePlaceholder}
+          onkeydown={(e) => { if (e.key === 'Enter') applyFaceText('engraved'); }}
+          aria-label={config.texts.transformEngraveLabel}
+        />
+        <div class="engrave-row">
+          <button
+            type="button"
+            class="scale-apply-btn"
+            disabled={!faceText.trim()}
+            onclick={() => applyFaceText('engraved')}
+          >{config.texts.transformEngraveSunken}</button>
+          <button
+            type="button"
+            class="scale-apply-btn"
+            disabled={!faceText.trim()}
+            onclick={() => applyFaceText('raised')}
+          >{config.texts.transformEngraveRaised}</button>
+        </div>
+        <p class="hint">{config.texts.transformEngraveHint}</p>
+      </div>
+    {/if}
   {:else if groupBox}
     <div class="panel-header">{interpolate(config.texts.transformMultiSelectHeader, { count: selected.length })}</div>
+
+    <!-- Samme bryter for flere valgte. Hurtigtasten H har alltid virket på
+         hele utvalget; nå er det synlig at den gjør det. Bryteren viser
+         tilstanden til den første valgte, som er den H går ut fra. -->
+    <div class="prop-section">
+      <h4 class="property-label">{config.texts.transformModeLabel} <span class="hotkey-hint">{config.texts.transformModeHotkey}</span></h4>
+      <label class="toggle-row mode-toggle-row">
+        <span class="mode-option" class:active={selected[0].mode === 'solid'}>{config.texts.transformSolid}</span>
+        <button
+          type="button"
+          class="toggle-switch"
+          class:on={selected[0].mode === 'hole'}
+          aria-label={config.texts.transformToggleSolidHole}
+          aria-pressed={selected[0].mode === 'hole'}
+          onclick={() => patchMode(selected[0].mode === 'hole' ? 'solid' : 'hole')}
+        >
+          <span class="toggle-slider"></span>
+        </button>
+        <span class="mode-option" class:active={selected[0].mode === 'hole'}>{config.texts.transformHole}</span>
+      </label>
+    </div>
 
     <div class="prop-section">
       <h4 class="property-label">{config.texts.transformGroupPositionLabel}</h4>
@@ -499,7 +585,7 @@
     <div class="prop-section">
       <h4 class="property-label">{config.texts.transformGroupSizeLabel}</h4>
       <div class="vec3">
-        {#each ['B', 'D', 'H'] as axis, i}
+        {#each [config.texts.dimWidthShort, config.texts.dimDepthShort, config.texts.dimHeightShort] as axis, i}
           <div class="dim-field">
             <label for="gsize-{axis}">{axis}</label>
             <input
@@ -611,7 +697,43 @@
       </div>
       <p class="hint">{config.texts.transformGroupScaleHint}</p>
     </div>
+  {/if}
 
+  {#if selected.length > 0}
+    <!-- Rund kopiering gjelder uansett om én eller flere figurer er valgt. -->
+    <div class="prop-section">
+      <h4 class="property-label">{config.texts.transformRadialLabel}</h4>
+      <div class="scale-row">
+        <input
+          type="number"
+          step="1"
+          min={MIN_RADIAL_COUNT}
+          max={MAX_RADIAL_COUNT}
+          class="dim-input"
+          bind:value={radialCount}
+          title={config.texts.transformRadialTooltip}
+          onkeydown={(e) => { if (e.key === 'Enter') applyRadial(); }}
+          aria-label={config.texts.transformRadialCount}
+        />
+        <button type="button" class="scale-apply-btn" onclick={applyRadial}>
+          {config.texts.transformRadialApply}
+        </button>
+      </div>
+      <div class="axis-row" role="group" aria-label={config.texts.transformRadialAxis}>
+        {#each [0, 1, 2] as akse}
+          <button
+            type="button"
+            class="axis-btn"
+            class:active={radialAxis === akse}
+            style:--akse-farge={ROT_AXIS_COLORS[akse]}
+            onclick={() => (radialAxis = akse as RadialAxis)}
+            title={interpolate(config.texts.transformRadialAxisTooltip, { axis: ['X', 'Y', 'Z'][akse] })}
+            aria-pressed={radialAxis === akse}
+          >{['X', 'Y', 'Z'][akse]}</button>
+        {/each}
+      </div>
+      <p class="hint">{config.texts.transformRadialHint}</p>
+    </div>
   {/if}
 </div>
 
@@ -824,6 +946,35 @@
   .scale-row .dim-input {
     flex: 1;
   }
+  /* Akseknapper for rund kopiering — samme farger som rotasjons-sliderne. */
+  .axis-row { display: flex; gap: 6px; margin-top: 6px; }
+  .axis-btn {
+    flex: 1;
+    padding: 5px 0;
+    border: 1px solid var(--border-color, #e3e8f0);
+    border-radius: var(--akse-radius-sm, 8px);
+    background: var(--card-bg, #fff);
+    color: var(--akse-farge);
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s, color 0.15s;
+  }
+  .axis-btn:hover { background: var(--bg-secondary, #f3f4f6); }
+  .axis-btn.active {
+    background: var(--akse-farge);
+    border-color: var(--akse-farge);
+    color: #fff;
+  }
+
+  /* To knapper side om side for gravert/hevet. */
+  .engrave-row {
+    display: flex;
+    gap: 6px;
+    margin-top: 6px;
+  }
+  .engrave-row .scale-apply-btn { flex: 1; }
   .scale-apply-btn {
     padding: 6px 14px;
     background: var(--primary-color);

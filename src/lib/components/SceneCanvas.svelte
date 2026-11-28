@@ -1,7 +1,7 @@
 <!-- Copyright (C) 2026 Skaperiet (Joachim Haagen Skeie) — SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- src/lib/components/akse/SceneCanvas.svelte -->
 <script lang="ts">
-  import { getContext, onMount, onDestroy } from 'svelte';
+  import { getContext, onMount, onDestroy, untrack } from 'svelte';
   import * as THREE from 'three';
   import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
   import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
@@ -28,6 +28,18 @@
     type SnapTarget,
     type SnapHit,
   } from '$lib/akse/snapFaces';
+  import {
+    selectionBox,
+    handlePositions,
+    anchorFor,
+    draggedCorner,
+    groundedDelta,
+    resizeFactors,
+    resizeSelection,
+    type HandleId,
+    type ResizeMember,
+    type SelectionBox,
+  } from '$lib/akse/resizeSelection';
   import { createRenderer, webglFailureReason } from '$lib/akse/webgl';
   import type { Shape, ShapeKind } from '$lib/models';
   import { getAkseConfig } from '$lib/config';
@@ -91,6 +103,10 @@
   let snapRoot: THREE.Group;        // guide-linjene som viser hva som traff
   let overlapRoot: THREE.Group;     // markering der et løst hull overlapper en figur
   let gizmoStartPos: [number, number, number] | null = null;
+  /** Posisjonene til alle valgte figurer da gizmo-draget startet. */
+  let gizmoStartShapes = new Map<string, [number, number, number]>();
+  /** Samme utvalg som bokser — brukes til å stoppe draget ved arbeidsplaten. */
+  let gizmoStartMembers: ResizeMember[] = [];
 
   // Rotate-drag state (når gizmoMode === 'rotate' og bruker drar på meshen)
   let isRotating = false;
@@ -183,6 +199,9 @@
 
     // Detect input type on first interaction
     containerEl.addEventListener('pointerdown', detectPointerType, { once: true });
+    // Capture-fasen kjører før TransformControls' egen lytter på samme element:
+    // ligger pekeren på et dra-håndtak, skal håndtaket ha trykket, ikke gizmoen.
+    renderer.domElement.addEventListener('pointerdown', claimPointerForHandle, true);
     renderer.domElement.addEventListener('pointerdown', handleSelectClick);
     renderer.domElement.addEventListener('pointermove', handlePointerMove);
     renderer.domElement.addEventListener('pointerup', handlePointerUp);
@@ -209,6 +228,8 @@
     window.removeEventListener('scroll', scheduleBottomInsetMeasure, { capture: true });
     window.removeEventListener('resize', scheduleBottomInsetMeasure);
     if (bottomInsetRaf !== null) cancelAnimationFrame(bottomInsetRaf);
+    renderer?.domElement.removeEventListener('pointerdown', claimPointerForHandle, true);
+    renderer?.domElement.removeEventListener('pointerdown', handleSelectClick);
     renderer?.domElement.removeEventListener('pointermove', handlePointerMove);
     renderer?.domElement.removeEventListener('pointerup', handlePointerUp);
     renderer?.domElement.removeEventListener('pointercancel', handlePointerUp);
@@ -277,6 +298,9 @@
     overlapRoot = new THREE.Group();
     scene.add(overlapRoot);
 
+    handleRoot = new THREE.Group();
+    scene.add(handleRoot);
+
     // Lys
     const ambient = new THREE.AmbientLight(0xffffff, 0.6);
     scene.add(ambient);
@@ -312,12 +336,28 @@
       // Grupper gizmo-drag-bevegelser til én undo-step
       if (ev.value) {
         const valgt = store.selectedShapes();
-        gizmoStartPos = valgt.length === 1 ? ([...valgt[0].position] as [number, number, number]) : null;
+        // Én figur: pilene står i figuren. Flere: de står i midten av utvalget,
+        // og hver figur flyttes like mye derfra.
+        gizmoStartPos =
+          valgt.length === 1
+            ? ([...valgt[0].position] as [number, number, number])
+            : selectionCenterRounded(valgt);
+        gizmoStartShapes.clear();
+        for (const s of valgt) {
+          gizmoStartShapes.set(s.id, [...s.position] as [number, number, number]);
+        }
+        gizmoStartMembers = selectionMembers();
         beginSnap(valgt.map((s) => s.id));
+        // Bare flytting kan forskyves live: en rotasjon endrer selve
+        // geometrien (den bakes inn), og må bygges om.
+        if (gizmoMode === 'translate') beginLiveMove(valgt.map((s) => s.id));
         store.beginTransaction();
       } else {
         gizmoStartPos = null;
+        gizmoStartShapes.clear();
+        gizmoStartMembers = [];
         endSnap();
+        endLiveMove();
         store.endTransaction();
       }
     });
@@ -400,6 +440,7 @@
       renderer.render(scene, camera);
       // Lista skal holde seg på venstre side av utvalget også når man roterer.
       if (dimStack) dimStack.obj.position.copy(dimStackAnchor(dimStack.box));
+      scaleResizeHandles();
       labelRenderer.render(scene, camera);
     };
     loop();
@@ -651,6 +692,274 @@
     }
   }
 
+  // ── Dra-håndtak for størrelse ─────────────────────────────────────────────
+  // Fire firkanter i hjørnene av toppflaten endrer bredde og dybde, og én på
+  // midten endrer høyden. Hjørnene drar i arbeidsplanet og toppen loddrett, så
+  // hver dragning har en entydig retning — i 3D er det ikke gitt hva en
+  // skjermbevegelse skal bety.
+  //
+  // Motsatt hjørne står fast, slik håndtakene i Plantegning gjør det: figuren
+  // vokser der man drar, i stedet for å flytte seg samtidig.
+
+  const HANDLE_PX = 9;          // ønsket størrelse på skjermen
+  const HANDLE_COLOR = 0xf97316;  // samme oransje som i Plantegning
+
+  let handleRoot: THREE.Group;
+  let resizeState: {
+    handle: HandleId;
+    /** Figurene slik de sto da draget begynte. */
+    start: ResizeMember[];
+    box: SelectionBox;
+    plane: THREE.Plane;
+  } | null = null;
+  /** Peker over et håndtak? Da skal det, ikke gizmoen, ha neste klikk. */
+  let handleHover = false;
+
+  /**
+   * Figurene håndtakene gjelder for.
+   *
+   * Hele utvalget, ikke bare én figur: en figur med tekst preget inn i seg er
+   * to figurer, og nettopp den ville ellers vært uten håndtak. I Roter-modus
+   * er de borte — der eier ringene og dra-rotasjonen flaten.
+   */
+  function resizeMembers(): ResizeMember[] {
+    if (store.readOnly || store.inputMode !== 'pointer') return [];
+    if (gizmoMode === 'rotate') return [];
+    return selectionMembers();
+  }
+
+  /** Det valgte, i formen boks-regnestykkene vil ha det. */
+  function selectionMembers(): ResizeMember[] {
+    return store.selectedShapes().map((s) => ({
+      id: s.id,
+      position: [...s.position] as [number, number, number],
+      size: [...s.size] as [number, number, number],
+    }));
+  }
+
+  function clearResizeHandles() {
+    if (!handleRoot) return;
+    while (handleRoot.children.length > 0) {
+      const c = handleRoot.children[0] as THREE.Mesh;
+      handleRoot.remove(c);
+      c.geometry?.dispose();
+      (c.material as THREE.Material)?.dispose?.();
+    }
+  }
+
+  function updateResizeHandles() {
+    clearResizeHandles();
+    if (!handleRoot) return;
+    const box = selectionBox(resizeMembers());
+    if (!box) return;
+
+    for (const { id, p } of handlePositions(box)) {
+      const mesh = new THREE.Mesh(
+        new THREE.BoxGeometry(1, 1, 1),
+        new THREE.MeshBasicMaterial({ color: HANDLE_COLOR, depthTest: false }),
+      );
+      // bruker (x, y, z) → three (x, z, −y)
+      mesh.position.set(p[0], p[2], -p[1]);
+      mesh.renderOrder = 1000;
+      mesh.userData.handle = id;
+      handleRoot.add(mesh);
+    }
+    scaleResizeHandles();
+  }
+
+  /** Hold håndtakene like store på skjermen uansett hvor langt ut man har zoomet. */
+  function scaleResizeHandles() {
+    if (!handleRoot || handleRoot.children.length === 0 || !camera || !renderer) return;
+    const høyde = Math.max(renderer.domElement.clientHeight, 1);
+    const tanHalv = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    for (const h of handleRoot.children) {
+      const avstand = camera.position.distanceTo(h.position);
+      h.scale.setScalar((2 * avstand * tanHalv * HANDLE_PX) / høyde);
+    }
+  }
+
+  /**
+   * Håndtaket under pekeren, eller null.
+   *
+   * Treffet regnes i piksler, ikke som et stråletreff mot selve firkanten.
+   * Håndtakene er små, og de deler plass med gizmoens egne flater — et krav
+   * om å treffe ni piksler nøyaktig gjorde at gizmoen stakk av med klikket
+   * oftere enn håndtaket gjorde.
+   */
+  const HANDLE_GRAB_PX = 14;
+  function handleUnder(e: PointerEvent): HandleId | null {
+    if (!handleRoot || handleRoot.children.length === 0 || !renderer || !camera) return null;
+    const rect = renderer.domElement.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+
+    let beste: HandleId | null = null;
+    let besteAvstand = HANDLE_GRAB_PX;
+    for (const h of handleRoot.children) {
+      const p = h.position.clone().project(camera);
+      const hx = (p.x * 0.5 + 0.5) * rect.width;
+      const hy = (1 - (p.y * 0.5 + 0.5)) * rect.height;
+      const d = Math.hypot(hx - x, hy - y);
+      if (d < besteAvstand) {
+        besteAvstand = d;
+        beste = h.userData.handle as HandleId;
+      }
+    }
+    return beste;
+  }
+
+  /** Reserver trykket for håndtaket før gizmoen rekker å ta det. */
+  function claimPointerForHandle(e: PointerEvent) {
+    if (!transformControls || resizeState) return;
+    if (e.button !== undefined && e.button !== 0) return;
+    transformControls.enabled = handleUnder(e) === null;
+  }
+
+  /**
+   * Hold håndtakene foran flytte-gizmoen.
+   *
+   * TransformControls har egne, usynlige treffflater som dekker området rundt
+   * figuren, og den leser pointerdown før oss. Ligger pekeren på et håndtak,
+   * slår vi den derfor av, slik at klikket blir en størrelsesendring og ikke
+   * en flytting. Dette var grunnen til at håndtakene en stund bare fantes i
+   * en egen modus.
+   */
+  function updateHandleHover(e: PointerEvent) {
+    if (resizeState || isDragging || isRotating) return;
+    const over = handleUnder(e) !== null;
+    if (over === handleHover) return;
+    handleHover = over;
+    if (transformControls) transformControls.enabled = !over;
+    if (renderer) renderer.domElement.style.cursor = over ? 'nwse-resize' : '';
+  }
+
+  /** Slipp gizmoen fri igjen — f.eks. når utvalget eller modusen endres. */
+  function releaseHandleHover() {
+    if (!handleHover) return;
+    handleHover = false;
+    if (transformControls) transformControls.enabled = true;
+    if (renderer) renderer.domElement.style.cursor = '';
+  }
+
+  /** Treffer klikket et håndtak? Starter i så fall en størrelsesendring. */
+  function tryStartResize(e: PointerEvent): boolean {
+    const start = resizeMembers();
+    const box = selectionBox(start);
+    if (!box) return false;
+    const handle = handleUnder(e);
+    if (!handle) return false;
+
+    // Hjørnene dras i et vannrett plan langs bunnflaten, høyden i et loddrett
+    // plan som vender mot kameraet.
+    const grepet = draggedCorner(handle, box);
+    let plane: THREE.Plane;
+    if (handle === 'top') {
+      const mot = new THREE.Vector3();
+      camera.getWorldDirection(mot);
+      mot.y = 0;
+      if (mot.lengthSq() < 1e-6) mot.set(0, 0, 1);
+      mot.normalize();
+      plane = new THREE.Plane().setFromNormalAndCoplanarPoint(
+        mot,
+        new THREE.Vector3(grepet[0], grepet[2], -grepet[1]),
+      );
+    } else {
+      plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -grepet[2]);
+    }
+
+    resizeState = { handle, start, box, plane };
+    beginLiveResize(start.map((m) => m.id));
+    controls.enabled = false;
+    // Slipper man taket utenfor lerretet, må pointerup likevel komme hit:
+    // ellers blir draget stående åpent, og scenen bygges aldri om.
+    try {
+      renderer.domElement.setPointerCapture(e.pointerId);
+    } catch {
+      // Pointer capture er en bekvemmelighet, ikke et krav.
+    }
+    store.beginTransaction();
+    return true;
+  }
+
+  // ── Størrelse uten å bygge om ─────────────────────────────────────────────
+  // Å endre størrelse endrer formen, så i motsetning til en flytting treffer
+  // den ikke CSG-cachen: hver musebevegelse ville kostet en full boolsk
+  // operasjon. På en figur med tekst preget inn i seg er det rundt sekundet,
+  // og da henger figuren etter pekeren.
+  //
+  // Mens man drar, strekkes de ferdige meshene i stedet. Det gir nøyaktig
+  // samme form, fordi en størrelsesendring her er en ren skalering om et fast
+  // hjørne. Når man slipper, bygges geometrien om én gang — og først da blir
+  // f.eks. en bokstav-gravering skåret på nytt i den nye bredden.
+
+  let liveResize: {
+    meshes: Array<{ obj: THREE.Object3D; origin: [number, number, number] }>;
+  } | null = null;
+
+  function beginLiveResize(ids: string[]) {
+    if (!shapeRoot) return;
+    const berørt = new Set(ids);
+    const meshes = shapeRoot.children
+      .filter((c) => {
+        const shapeIds: string[] = c.userData.shapeIds ?? [];
+        return shapeIds.some((id) => berørt.has(id));
+      })
+      // three (x, y, z) → bruker (x, −z, y): meshen står i gruppas origo.
+      .map((obj) => ({
+        obj,
+        origin: [obj.position.x, -obj.position.z, obj.position.y] as [number, number, number],
+      }));
+    liveResize = { meshes };
+  }
+
+  /** `faktor` er strekket per akse i brukerens rom, om `anchor`. */
+  function applyLiveResize(anchor: [number, number, number], faktor: [number, number, number]) {
+    if (!liveResize) return;
+    for (const { obj, origin } of liveResize.meshes) {
+      const nyOrigo = [0, 1, 2].map((a) => anchor[a] + (origin[a] - anchor[a]) * faktor[a]);
+      obj.position.set(nyOrigo[0], nyOrigo[2], -nyOrigo[1]);
+      obj.scale.set(faktor[0], faktor[2], faktor[1]);
+    }
+  }
+
+  function endLiveResize() {
+    if (!liveResize) return;
+    for (const { obj } of liveResize.meshes) obj.scale.set(1, 1, 1);
+    liveResize = null;
+    rebuildMeshes(store.project.shapes);
+  }
+
+  function moveResize(e: PointerEvent) {
+    if (!resizeState) return;
+    const rect = renderer.domElement.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((e.clientX - rect.left) / rect.width) * 2 - 1,
+      -((e.clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(ndc, camera);
+    const punkt = new THREE.Vector3();
+    if (!raycaster.ray.intersectPlane(resizeState.plane, punkt)) return;
+
+    // three (x, y, z) → bruker (x, −z, y)
+    const { handle, start, box } = resizeState;
+    const punktBruker: [number, number, number] = [punkt.x, -punkt.z, punkt.y];
+    applyLiveResize(anchorFor(handle, box), resizeFactors(box, handle, punktBruker));
+    const nye = resizeSelection(start, box, handle, punktBruker);
+    for (const n of nye) {
+      store.updateShape(n.id, { size: n.size, position: n.position });
+    }
+  }
+
+  function endResize() {
+    if (!resizeState) return;
+    resizeState = null;
+    endLiveResize();
+    controls.enabled = true;
+    if (transformControls) transformControls.enabled = true;
+    store.endTransaction();
+  }
+
   // ── Måleverktøy ───────────────────────────────────────────────────────────
   // To klikk gir en målelinje med avstanden. Det som avgjør om et slikt
   // verktøy er til nytte, er om punktene fester seg til noe meningsfullt —
@@ -879,6 +1188,9 @@
       return;
     }
 
+    // Dra-håndtakene ligger oppå figuren og må få klikket før utvelgingen.
+    if (tryStartResize(e)) return;
+
     // Griper brukeren i et gizmo-håndtak, er det TransformControls som skal ha
     // draget. Gizmoen ligger i `scene`, ikke i `shapeRoot`, så raycasten under
     // treffer den aldri — uten denne sjekken leste vi «ingen treff» og startet
@@ -1021,6 +1333,7 @@
     dragShapeId = shape.id;
     controls.enabled = false;
     beginSnap([...groupDragStartPositions.keys()]);
+    beginLiveMove([...groupDragStartPositions.keys()]);
     store.beginTransaction();
   }
 
@@ -1169,6 +1482,13 @@
   }
 
   function handlePointerMove(e: PointerEvent) {
+    if (resizeState) {
+      moveResize(e);
+      return;
+    }
+
+    updateHandleHover(e);
+
     // Ghost-preview: følg muse-pekeren langs arbeidsflaten når en figur er pending
     if (previewMesh && store.pendingShapeKind) {
       const rect = renderer.domElement.getBoundingClientRect();
@@ -1287,6 +1607,8 @@
       [0, 1],
     );
 
+    applyLiveMove([dxUser, dyUser, 0]);
+
     // Anvend delta på alle drag-medlemmene
     for (const [id, startPos] of groupDragStartPositions.entries()) {
       const newPos: [number, number, number] = [
@@ -1299,6 +1621,13 @@
   }
 
   function handlePointerUp(_e: PointerEvent) {
+    if (resizeState) {
+      endResize();
+      return;
+    }
+    // Gizmoen ble eventuelt satt til side for et håndtak; den skal være med igjen.
+    if (transformControls) transformControls.enabled = true;
+
     if (isBoxSelecting) {
       isBoxSelecting = false;
       controls.enabled = true;
@@ -1368,6 +1697,7 @@
       groupDragStartPositions.clear();
       controls.enabled = true;
       endSnap();
+      endLiveMove();
       store.endTransaction();
     }
   }
@@ -1383,14 +1713,90 @@
     // Track shapes (Svelte 5 reactivity)
     const shapes = store.project.shapes;
     if (rebuildTimer) clearTimeout(rebuildTimer);
+    // Under en flytting eller en størrelsesendring bygges ingenting om —
+    // se liveMove og liveResize.
+    if (liveMove || liveResize) return;
     rebuildTimer = setTimeout(() => rebuildMeshes(shapes), 50);
   });
 
+  // ── Flytting uten å bygge om ──────────────────────────────────────────────
+  // Å flytte en figur endrer ikke formen, bare hvor den står. Men hver eneste
+  // musebevegelse skrev ny posisjon til storen, og hash-en som cacher CSG-
+  // resultatet inneholder posisjonen — så alt ble regnet ut på nytt, mange
+  // ganger i sekundet. For en gruppe med tekst betyr det en full boolsk
+  // operasjon på tekstgeometri per bilde, og da stopper det opp.
+  //
+  // Mens man drar, forskyves de ferdige meshene i stedet. Når man slipper,
+  // bygges scenen om én gang, og forskyvningene nullstilles.
+  let liveMove: { meshes: Array<{ obj: THREE.Object3D; base: THREE.Vector3 }> } | null = null;
+
+  function beginLiveMove(ids: string[]) {
+    if (!shapeRoot) return;
+    const berørt = new Set(ids);
+    const meshes = shapeRoot.children
+      .filter((c) => {
+        const shapeIds: string[] = c.userData.shapeIds ?? [];
+        return shapeIds.some((id) => berørt.has(id));
+      })
+      // Meshene står alt i gruppas origo, så forskyvningen må legges oppå det.
+      .map((obj) => ({ obj, base: obj.position.clone() }));
+    liveMove = { meshes };
+  }
+
+  /** `delta` er flyttingen i brukerens rom (mm). */
+  function applyLiveMove(delta: [number, number, number]) {
+    if (!liveMove) return;
+    // bruker (x, y, z) → three (x, z, −y)
+    for (const { obj, base } of liveMove.meshes) {
+      obj.position.set(base.x + delta[0], base.y + delta[2], base.z - delta[1]);
+    }
+  }
+
+  function endLiveMove() {
+    if (!liveMove) return;
+    for (const { obj, base } of liveMove.meshes) obj.position.copy(base);
+    liveMove = null;
+    rebuildMeshes(store.project.shapes);
+  }
+
+  // Utvalget endret seg: meshene er de samme, men gizmoen skal flytte seg.
+  //
+  // Figurene leses med untrack. Leses de sporet, blir denne effekten også en
+  // lytter på hver eneste endring i modellen — og da kjørte den en rebuild
+  // synkront per endring, utenom den debouncede over. En endring som skriver
+  // flere figurer (å skalere en gruppe skriver én per medlem) ble da like
+  // mange fulle CSG-kjøringer, og det er dyrt når en av figurene er tekst.
   $effect(() => {
     const _ = store.selectedIds;
     if (!shapeRoot) return;
-    rebuildMeshes(store.project.shapes);
-    updateGizmo();
+    untrack(() => {
+      releaseHandleHover();
+      rebuildMeshes(store.project.shapes);
+      updateGizmo();
+    });
+  });
+
+  // Gizmoen skal også følge figuren når den flyttes fra panelet, av en
+  // angring eller av Juster — alt som endrer modellen uten å røre utvalget.
+  // Mens man drar i gizmoen selv eier TransformControls plasseringen.
+  $effect(() => {
+    void store.project.shapes;
+    if (!shapeRoot) return;
+    untrack(() => {
+      if ((transformControls as unknown as { dragging?: boolean })?.dragging) return;
+      updateGizmo();
+    });
+  });
+
+  // Håndtakene sitter på figurens kanter, så de må følge både utvalg,
+  // størrelse og hvilken gizmo-modus man er i.
+  $effect(() => {
+    void store.selectedIds;
+    void store.project.shapes;
+    void gizmoMode;
+    void store.inputMode;
+    if (!handleRoot) return;
+    updateResizeHandles();
   });
 
   $effect(() => {
@@ -1489,10 +1895,10 @@
     // For sketch-shapes endres B og D inne i Plantegning-editoren, ikke her —
     // skjul dem så de ikke ser ut til å være redigerbare.
     if (!isSketch) {
-      stack.append(createSizeLabel(s.id, 'size', 0, 'B', s.size[0]));
-      stack.append(createSizeLabel(s.id, 'size', 1, 'D', s.size[1]));
+      stack.append(createSizeLabel(s.id, 'size', 0, config.texts.dimWidth, s.size[0]));
+      stack.append(createSizeLabel(s.id, 'size', 1, config.texts.dimDepth, s.size[1]));
     }
-    stack.append(createSizeLabel(s.id, 'size', 2, 'H', s.size[2]));
+    stack.append(createSizeLabel(s.id, 'size', 2, config.texts.dimHeight, s.size[2]));
 
     const cornerZ = Math.round(pz - h / 2);
     stack.append(createZLiftLabel(s.id, cornerZ, s.size[2]));
@@ -1540,9 +1946,9 @@
     const ids = shapes.map((s) => s.id);
 
     const stack = createDimStack();
-    stack.append(createGroupSizeLabel(ids, 0, 'B', w));
-    stack.append(createGroupSizeLabel(ids, 1, 'D', d));
-    stack.append(createGroupSizeLabel(ids, 2, 'H', h));
+    stack.append(createGroupSizeLabel(ids, 0, config.texts.dimWidth, w));
+    stack.append(createGroupSizeLabel(ids, 1, config.texts.dimDepth, d));
+    stack.append(createGroupSizeLabel(ids, 2, config.texts.dimHeight, h));
     stack.append(createGroupZLiftLabel(ids, Math.round(minZ)));
     const knapper = createGroupActionButtons(shapes);
     if (knapper) stack.append(knapper);
@@ -2020,34 +2426,84 @@
   }
 
   function updateGizmo() {
-    // Kun i pointer-modus
-    if (store.inputMode !== 'pointer') {
+    // Kun i pointer-modus, og ikke i størrelse-modus (håndtakene eier da flaten)
+    if (store.inputMode !== 'pointer' || gizmoMode === 'scale') {
       transformControls?.detach();
       return;
     }
     const selected = store.selectedShapes();
-    if (selected.length !== 1) {
+    if (selected.length === 0) {
       transformControls?.detach();
       return;
     }
-    const s = selected[0];
+    // Flere figurer flyttes samlet. Rotasjon av en gruppe skjer ved å dra i
+    // figuren selv (Roter-modus roterer hele utvalget rundt midten), så der
+    // vises ingen ringer.
+    if (selected.length > 1 && gizmoMode !== 'translate') {
+      transformControls?.detach();
+      return;
+    }
     if (!gizmoTarget) {
       gizmoTarget = new THREE.Object3D();
       scene.add(gizmoTarget);
     }
-    // User Z-up → Three.js Y-up swap
-    gizmoTarget.position.set(s.position[0], s.position[2], -s.position[1]);
-    gizmoTarget.rotation.set(
-      THREE.MathUtils.degToRad(s.rotation[0]),
-      THREE.MathUtils.degToRad(s.rotation[2]),
-      THREE.MathUtils.degToRad(s.rotation[1]),
-    );
+
+    if (selected.length === 1) {
+      const s = selected[0];
+      // User Z-up → Three.js Y-up swap
+      gizmoTarget.position.set(s.position[0], s.position[2], -s.position[1]);
+      gizmoTarget.rotation.set(
+        THREE.MathUtils.degToRad(s.rotation[0]),
+        THREE.MathUtils.degToRad(s.rotation[2]),
+        THREE.MathUtils.degToRad(s.rotation[1]),
+      );
+    } else {
+      // Gruppe: pilene står i midten av utvalget og peker langs aksene.
+      const midt = selectionCenter(selected);
+      gizmoTarget.position.set(midt[0], midt[2], -midt[1]);
+      gizmoTarget.rotation.set(0, 0, 0);
+    }
     transformControls.attach(gizmoTarget);
   }
 
+  /** Flytt gizmoen til et punkt i brukerens rom: (x, y, z) → three (x, z, −y). */
+  function setGizmoPosition(p: [number, number, number]) {
+    gizmoTarget?.position.set(p[0], p[2], -p[1]);
+  }
+
+  /** Samme midtpunkt, rundet — gizmoens startpunkt må ligge på samme rutenett
+   *  som posisjonene som skrives, ellers forskyves utvalget ett hakk. */
+  function selectionCenterRounded(shapes: Shape[]): [number, number, number] {
+    const m = selectionCenter(shapes);
+    return [Math.round(m[0]), Math.round(m[1]), Math.round(m[2])];
+  }
+
+  /** Midtpunktet i boksen rundt flere figurer, i brukerens rom. */
+  function selectionCenter(shapes: Shape[]): [number, number, number] {
+    const box = selectionBox(
+      shapes.map((s) => ({
+        id: s.id,
+        position: [...s.position] as [number, number, number],
+        size: [...s.size] as [number, number, number],
+      })),
+    );
+    if (!box) return [0, 0, 0];
+    return [
+      (box.min[0] + box.max[0]) / 2,
+      (box.min[1] + box.max[1]) / 2,
+      (box.min[2] + box.max[2]) / 2,
+    ];
+  }
+
   function onGizmoChange() {
-    if (!gizmoTarget || store.selectedShapes().length !== 1) return;
-    const s = store.selectedShapes()[0];
+    if (!gizmoTarget) return;
+    const valgt = store.selectedShapes();
+    if (valgt.length === 0) return;
+    if (valgt.length > 1) {
+      moveGroupByGizmo();
+      return;
+    }
+    const s = valgt[0];
     const p = gizmoTarget.position;
     const r = gizmoTarget.rotation;
 
@@ -2061,19 +2517,38 @@
       Math.round(p.y),
     ];
     if (gizmoStartPos) {
-      const delta = applySnap(
-        [
-          posisjon[0] - gizmoStartPos[0],
-          posisjon[1] - gizmoStartPos[1],
-          posisjon[2] - gizmoStartPos[2],
-        ],
-        [0, 1, 2],
+      // Stoppet mot arbeidsplaten regnes på selve flyttingen, ikke etterpå på
+      // figuren: storen løfter en figur som havner under platen, og da ville
+      // den forskjøvet seg i forhold til forhåndsvisningen i scenen.
+      const delta = groundedDelta(
+        gizmoStartMembers,
+        applySnap(
+          [
+            posisjon[0] - gizmoStartPos[0],
+            posisjon[1] - gizmoStartPos[1],
+            posisjon[2] - gizmoStartPos[2],
+          ],
+          [0, 1, 2],
+        ),
       );
       posisjon = [
         gizmoStartPos[0] + delta[0],
         gizmoStartPos[1] + delta[1],
         gizmoStartPos[2] + delta[2],
       ];
+      // Sett pilene der figuren faktisk havnet. TransformControls flytter
+      // gizmoen fritt dit pekeren drar, så uten dette blir den liggende igjen
+      // under arbeidsplaten mens figuren står på den. Neste musebevegelse
+      // regnes fra draget sitt startpunkt, ikke herfra, så det er trygt.
+      setGizmoPosition(posisjon);
+    }
+
+    if (gizmoStartPos) {
+      applyLiveMove([
+        posisjon[0] - gizmoStartPos[0],
+        posisjon[1] - gizmoStartPos[1],
+        posisjon[2] - gizmoStartPos[2],
+      ]);
     }
 
     store.updateShape(s.id, {
@@ -2084,6 +2559,39 @@
         Math.round(THREE.MathUtils.radToDeg(r.y)),
       ],
     });
+  }
+
+  /**
+   * Flytt hele utvalget med pilene.
+   *
+   * Gizmoen står i midten av utvalget og flytter bare seg selv; figurene må
+   * forskyves like mye hver. Bevegelsen regnes fra der draget startet, ikke
+   * fra forrige bilde — da samler ikke avrundingen seg opp underveis.
+   */
+  function moveGroupByGizmo() {
+    if (!gizmoTarget || !gizmoStartPos) return;
+    const p = gizmoTarget.position;
+    const nå: [number, number, number] = [Math.round(p.x), Math.round(-p.z), Math.round(p.y)];
+    const delta = groundedDelta(
+      gizmoStartMembers,
+      applySnap(
+        [nå[0] - gizmoStartPos[0], nå[1] - gizmoStartPos[1], nå[2] - gizmoStartPos[2]],
+        [0, 1, 2],
+      ),
+    );
+    // Som for én figur: pilene skal stå der utvalget havnet, ikke der pekeren
+    // dro dem — ellers sklir de under arbeidsplaten mens figurene står på den.
+    setGizmoPosition([
+      gizmoStartPos[0] + delta[0],
+      gizmoStartPos[1] + delta[1],
+      gizmoStartPos[2] + delta[2],
+    ]);
+    applyLiveMove(delta);
+    for (const [id, start] of gizmoStartShapes.entries()) {
+      store.updateShape(id, {
+        position: [start[0] + delta[0], start[1] + delta[1], start[2] + delta[2]],
+      });
+    }
   }
 
   function handleKeyDown(e: KeyboardEvent) {
@@ -2130,7 +2638,10 @@
         return;
       }
     }
-    if (e.key === 't' || e.key === 'T') {
+    if (e.key === 'y' || e.key === 'Y') {
+      // Y ligger ved siden av T og R, som er de to andre modusene.
+      setGizmoMode('scale');
+    } else if (e.key === 't' || e.key === 'T') {
       setGizmoMode('translate');
     } else if (e.key === 'r' || e.key === 'R') {
       // R = roter rundt sist valgte akse (default Z)
@@ -2154,8 +2665,22 @@
     // Scale via panel — ikke gizmo (Task 20)
   }
 
-  function setGizmoMode(mode: 'translate' | 'rotate') {
+  function setGizmoMode(mode: 'translate' | 'rotate' | 'scale') {
     gizmoMode = mode;
+    // Roter-modus viser bare ringen for aksen man har valgt (se setRotateAxis).
+    // De flaggene gjelder gizmoen som helhet, ikke bare ringene — blir de
+    // stående, kommer man tilbake til Flytt med bare én pil igjen, og de to
+    // andre retningene lar seg verken se eller dra i.
+    if (mode !== 'rotate' && transformControls) {
+      transformControls.showX = true;
+      transformControls.showY = true;
+      transformControls.showZ = true;
+    }
+    if (mode === 'scale') {
+      // Størrelse styres av hjørnehåndtakene, ikke av en gizmo.
+      transformControls?.detach();
+      return;
+    }
     transformControls?.setMode(mode);
   }
 
@@ -2221,17 +2746,18 @@
   }
 
   /** Flytt valgte figurer (dx,dy,dz i mm). dz>0 = oppover langs Z. Ett angre-steg.
-   *  clampToGround i store hindrer at figuren går under arbeidsflaten. */
+   *  Hele utvalget stopper samlet ved arbeidsplaten — se groundedDelta. */
   function nudgePosition(dx: number, dy: number, dz = 0) {
     if (store.readOnly) return;
+    const [sx, sy, sz] = groundedDelta(selectionMembers(), [dx, dy, dz]);
     store.beginTransaction();
     for (const id of [...store.selectedIds]) {
       const sh = store.project.shapes.find((s) => s.id === id);
       if (!sh) continue;
       const newPos = [
-        sh.position[0] + dx,
-        sh.position[1] + dy,
-        sh.position[2] + dz,
+        sh.position[0] + sx,
+        sh.position[1] + sy,
+        sh.position[2] + sz,
       ] as [number, number, number];
       store.updateShape(id, { position: newPos });
     }
@@ -2280,6 +2806,9 @@
         // Behold det csgEngine alt har satt (isHoleGhost) — det avgjør både
         // overlapp-markeringen under og hva STL-eksporten tar med.
         c.mesh.userData = { ...c.mesh.userData, groupId: c.groupId, shapeIds: c.shapeIds };
+        // Geometrien er bygget rundt gruppas origo, ikke i verdenskoordinater:
+        // bruker (x, y, z) → three (x, z, −y).
+        c.mesh.position.set(c.origin[0], c.origin[2], -c.origin[1]);
         shapeRoot.add(c.mesh);
       }
     }
@@ -2506,6 +3035,16 @@
           >
             <i class="fa-solid fa-up-down-left-right icon" aria-hidden="true"></i>
             <span class="label">{config.texts.sceneMove}</span>
+          </button>
+          <button
+            type="button"
+            class="mode-btn"
+            class:active={gizmoMode === 'scale'}
+            onclick={() => setGizmoMode('scale')}
+            title={config.texts.sceneResizeTip}
+          >
+            <i class="fa-solid fa-up-right-and-down-left-from-center icon" aria-hidden="true"></i>
+            <span class="label">{config.texts.sceneResize}</span>
           </button>
           <div class="divider"></div>
           {#each ROTATE_AXES as a}

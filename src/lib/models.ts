@@ -7,7 +7,8 @@ import { generateUuidIsh } from '$lib/util/uuid';
 export type ShapeKind =
   | 'box' | 'cylinder' | 'sphere'
   | 'cone' | 'pyramid' | 'wedge'
-  | 'torus' | 'text' | 'scribble'
+  | 'torus' | 'hemisphere' | 'halfTorus'
+  | 'text' | 'scribble'
   | 'sketch' | 'stl';
 
 export type Vec3 = [number, number, number];

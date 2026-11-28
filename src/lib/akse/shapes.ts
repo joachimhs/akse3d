@@ -53,6 +53,18 @@ export function buildGeometry(shape: Shape): THREE.BufferGeometry {
       return g;
     }
 
+    case 'hemisphere': {
+      const g = buildHemisphereGeometry();
+      g.scale(w, h, d);
+      return g;
+    }
+
+    case 'halfTorus': {
+      const g = buildHalfTorusGeometry();
+      g.scale(w, h, d);
+      return g;
+    }
+
     case 'text':
       // Tekst håndteres separat — kall buildTextGeometry fra textGeometry.ts
       throw new Error('Bruk buildTextGeometry for kind=text');
@@ -66,6 +78,59 @@ export function buildGeometry(shape: Shape): THREE.BufferGeometry {
     case 'stl':
       throw new Error('Bruk buildStlGeometry for kind=stl');
   }
+}
+
+/** Oppløsning rundt omdreiningsaksen for halvkule og flat smultring. */
+const LATHE_SEGMENTS = 32;
+/** Punkter langs buen i profilet. Nok til at kanten ser jevn ut i 3D-print. */
+const LATHE_ARC_STEPS = 16;
+
+/**
+ * Halvkule: flat i bunnen, rund på toppen.
+ *
+ * Bygget som omdreiningslegeme i stedet for en halvert kule, fordi en halvert
+ * SphereGeometry er et åpent skall — uten bunn er den verken vanntett for CSG
+ * eller mulig å skrive ut. Et profil som starter og slutter på aksen lukker
+ * seg av seg selv.
+ *
+ * Enhetsformen fyller 1×1×1 om origo, så `scale(w, h, d)` gir nøyaktig de
+ * målene brukeren oppgir. Standardstørrelsen (20 × 20 × 10) er den ekte
+ * halvkula; andre høyder gir en flatere eller høyere kuppel.
+ */
+function buildHemisphereGeometry(): THREE.BufferGeometry {
+  // Profilet går nedenfra og opp. Retningen avgjør vindingen: motsatt vei
+  // peker normalene innover, og da ville CSG trukket fra feil side.
+  const profil: THREE.Vector2[] = [new THREE.Vector2(0, -0.5)];
+  // Ut langs bunnen — den strekningen blir bunnflaten — og så opp buen.
+  for (let i = LATHE_ARC_STEPS; i >= 0; i--) {
+    const a = (i / LATHE_ARC_STEPS) * (Math.PI / 2);
+    profil.push(new THREE.Vector2(0.5 * Math.sin(a), -0.5 + Math.cos(a)));
+  }
+  return new THREE.LatheGeometry(profil, LATHE_SEGMENTS);
+}
+
+/**
+ * Smultring med flat bunn: tverrsnittet er en halv skive i stedet for en hel.
+ *
+ * En vanlig smultring hviler på arbeidsplaten langs én sirkel og har
+ * overheng hele veien rundt — den vil nesten alltid mislykkes i en printer
+ * uten støtte. Denne står på en flate og er fortsatt rund på toppen.
+ *
+ * Samme proporsjoner som den runde smultringen (ringradius 0,375,
+ * rørradius 0,125 → ytre diameter 1), så de to ser ut som søsken.
+ */
+function buildHalfTorusGeometry(): THREE.BufferGeometry {
+  const R = 0.375;  // avstand fra senter til midten av røret
+  const r = 0.125;  // rørets halve bredde
+  // Samme retning som halvkula, av samme grunn: fra ytterkanten, over
+  // toppen, til innerkanten — og så lukkes profilet langs den flate bunnen.
+  const profil: THREE.Vector2[] = [];
+  for (let i = 0; i <= LATHE_ARC_STEPS; i++) {
+    const a = (i / LATHE_ARC_STEPS) * Math.PI;
+    profil.push(new THREE.Vector2(R + r * Math.cos(a), -0.5 + Math.sin(a)));
+  }
+  profil.push(profil[0].clone());
+  return new THREE.LatheGeometry(profil, LATHE_SEGMENTS);
 }
 
 /**
@@ -147,6 +212,9 @@ export function applyTransform(
 export function defaultsForKind(kind: ShapeKind): Pick<Shape, 'size' | 'position'> {
   const size: Vec3 =
     kind === 'torus'    ? [40, 40, 10] :
+    // Halvkule: diameter 20, høyde 10 — den ekte halvkula.
+    kind === 'hemisphere' ? [20, 20, 10] :
+    kind === 'halfTorus'  ? [40, 40, 10] :
     kind === 'text'     ? [40, 8, 5] :
     kind === 'scribble' ? [60, 60, 20] :
     kind === 'sketch'   ? [60, 60, 10] :   // bbox overskrives ved commit

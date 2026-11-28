@@ -9,8 +9,12 @@ import type { SketchData } from './plantegning/sketchTypes';
 import { DEFAULT_EXTRUDE_HEIGHT_MM } from './plantegning/sketchTypes';
 import { computeSketchBbox } from './plantegning/sketchExtrude';
 import { normalizeScribbleStroke } from './scribbleGeometry';
+import { radialPlacements, type RadialAxis } from './radialArray';
 import { generateUuidIsh } from '$lib/util/uuid';
 import type { AkseStoragePort } from '$lib/config';
+
+/** Hvor dypt et navn preges inn i eller står opp fra en flate (mm). */
+export const TEXT_RELIEF_MM = 1.2;
 
 export type InputMode = 'pointer' | 'touch';
 export type SceneTheme = 'dark' | 'light';
@@ -422,6 +426,129 @@ export class ProjectStore {
   private pasteCount = 0;
 
   canPaste = $derived(this.clipboard !== null && this.clipboard.length > 0);
+
+  /**
+   * Kopier utvalget jevnt rundt et punkt — standard midten av arbeidsplaten.
+   *
+   * Midten av platen og ikke midten av utvalget: det man lager på denne måten
+   * er snøkrystaller, stjerner og kranser, der ett element skal gjentas rundt
+   * en felles midte. Legger man armen med innerenden mot midten av platen,
+   * blir resultatet det man ser for seg.
+   *
+   * `axis` velger hvilken vei ringen går: z (standard) legger den flatt på
+   * platen, x og y stiller den på høykant.
+   */
+  radialCopySelected(count: number, axis: RadialAxis = 2): void {
+    if (this.readOnly) return;
+    const selected = this.project.shapes.filter((s) => this.selectedIds.has(s.id));
+    if (selected.length === 0) return;
+
+    // Aksen går gjennom midten av platen, i høyden til det som er valgt.
+    // For z betyr det den loddrette linja gjennom midten; for x og y en
+    // vannrett linje i samme høyde som figuren, så ringen ikke havner
+    // halvveis under platen.
+    let minZ = Infinity, maxZ = -Infinity;
+    for (const s of selected) {
+      minZ = Math.min(minZ, s.position[2] - s.size[2] / 2);
+      maxZ = Math.max(maxZ, s.position[2] + s.size[2] / 2);
+    }
+    const pivot: [number, number, number] = [0, 0, (minZ + maxZ) / 2];
+
+    const placements = radialPlacements(selected, count, axis, pivot);
+    if (placements.length === 0) return;
+
+    this.snapshot();
+    const kilde = new Map(selected.map((s) => [s.id, s]));
+    // Hver kopi får sine egne gruppe-id-er, så en kopiert gruppe blir én enhet
+    // for seg og ikke smelter sammen med originalen.
+    const gruppeForKopi = new Map<string, string>();
+    const nye: Shape[] = [];
+
+    for (const p of placements) {
+      const src = kilde.get(p.sourceId);
+      if (!src) continue;
+      let groupId: string | null = null;
+      if (src.groupId) {
+        const nøkkel = `${p.copyIndex}:${src.groupId}`;
+        if (!gruppeForKopi.has(nøkkel)) gruppeForKopi.set(nøkkel, crypto.randomUUID());
+        groupId = gruppeForKopi.get(nøkkel)!;
+      }
+      nye.push({
+        ...src,
+        id: crypto.randomUUID(),
+        position: p.position,
+        rotation: p.rotation,
+        groupId,
+      });
+    }
+    if (nye.length === 0) return;
+
+    this.project = { ...this.project, shapes: [...this.project.shapes, ...nye] };
+    this.selectedIds = new Set([...selected.map((s) => s.id), ...nye.map((s) => s.id)]);
+    if (nye.some((s) => s.kind === 'text' || s.kind === 'sketch' || s.kind === 'scribble' || s.kind === 'stl')) {
+      this.isCompiling = true;
+    }
+  }
+
+  /**
+   * Legg tekst på toppflaten av en figur, hevet eller gravert, og grupper de to.
+   *
+   * Tekst finnes som figur fra før, men å få den til å ligge *på* en flate
+   * krever at man senker den nøyaktig halvveis ned i figuren og grupperer —
+   * for mange steg til at et navn blir med på julepynten. Her er det ett valg:
+   * skrive navnet, og velge om det skal stå opp eller graves inn.
+   */
+  addTextOnFace(targetId: string, text: string, relief: 'raised' | 'engraved'): Shape | null {
+    if (this.readOnly) return null;
+    const trimmet = text.trim();
+    if (!trimmet) return null;
+    const target = this.project.shapes.find((s) => s.id === targetId);
+    if (!target) return null;
+
+    this.snapshot();
+
+    const toppZ = target.position[2] + target.size[2] / 2;
+    // Litt smalere enn figuren, så det alltid er gods igjen rundt teksten.
+    const bredde = Math.max(8, Math.round(target.size[0] * 0.8));
+    // Grovt anslag på høyden. Den brukes bare til etikettene — selve geometrien
+    // skaleres etter bredden i buildTextGeometrySync.
+    const høyde = Math.max(4, Math.round((bredde * 1.4) / Math.max(1, trimmet.length)));
+    const dybde = TEXT_RELIEF_MM;
+
+    const gravert = relief === 'engraved';
+    const shape: Shape = {
+      id: crypto.randomUUID(),
+      kind: 'text',
+      // Gravert tekst ligger nede i flaten, hevet tekst står oppå den.
+      position: [
+        target.position[0],
+        target.position[1],
+        gravert ? toppZ - dybde / 2 : toppZ + dybde / 2,
+      ],
+      // Følger figurens dreining om den loddrette aksen, så teksten står rett
+      // vei på en pynt som er snudd.
+      rotation: [0, 0, target.rotation[2]],
+      size: [bredde, høyde, dybde],
+      color: target.color,
+      mode: gravert ? 'hole' : 'solid',
+      groupId: target.groupId ?? crypto.randomUUID(),
+      text: trimmet,
+      textHeight: høyde,
+    };
+
+    const nyGruppe = shape.groupId!;
+    this.project = {
+      ...this.project,
+      shapes: [
+        ...this.project.shapes.map((s) => (s.id === targetId ? { ...s, groupId: nyGruppe } : s)),
+        shape,
+      ],
+    };
+    this.selectedIds = new Set([targetId, shape.id]);
+    // Tekst-CSG tar tid på eldre maskiner — vis spinneren mens den går.
+    this.isCompiling = true;
+    return shape;
+  }
 
   copySelected(): void {
     const sel = this.selectedShapes();

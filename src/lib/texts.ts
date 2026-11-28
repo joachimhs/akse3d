@@ -58,6 +58,8 @@ export interface AkseTexts {
   shapePyramid: string;
   shapeWedge: string;
   shapeTorus: string;
+  shapeHemisphere: string;
+  shapeHalfTorus: string;
   shapeDrawingToolsHeading: string;
   shapePrimitivesHeading: string;
   shapeWithHotkey: string;           // '{label} (tast {hotkey})'
@@ -87,6 +89,18 @@ export interface AkseTexts {
   transformIncreaseSize: string;     // '{axis}'
   transformSketchLockedTooltip: string;
   transformSizeSketchHint: string;
+  transformRadialLabel: string;        // overskrift: rund kopiering
+  transformRadialCount: string;        // aria på antall-feltet
+  transformRadialApply: string;        // knappetekst
+  transformRadialTooltip: string;
+  transformRadialAxis: string;
+  transformRadialAxisTooltip: string;   // '...{axis}...'
+  transformRadialHint: string;
+  transformEngraveLabel: string;       // overskrift: navn på flaten
+  transformEngravePlaceholder: string;
+  transformEngraveSunken: string;      // knapp: gravert
+  transformEngraveRaised: string;      // knapp: hevet
+  transformEngraveHint: string;
   transformScaleLabel: string;
   transformScaleSketchLockedTooltip: string;
   transformScalePercentTooltip: string;
@@ -287,7 +301,9 @@ export interface AkseTexts {
   sceneHomeAria: string;              // aria-label på Hjem-knappen
   sceneHome: string;                  // label-tekst på Hjem-knappen
   sceneMoveTip: string;               // title på Flytt-knappen (inkl. hurtigtast)
-  sceneMove: string;                  // label-tekst på Flytt-knappen
+  sceneMove: string;
+  sceneResize: string;
+  sceneResizeTip: string;
   sceneRotateAxis: string;            // title på akse-knapp: '{axis}'
   sceneRotateCCWTooltip: string;      // title CCW-knapp: '{axis}' og '{deg}'
   sceneRotateCCW: string;             // aria-label CCW-knapp
@@ -377,6 +393,14 @@ export interface AkseTexts {
   sceneMeasureTooltip: string;        // '...{key}...'
   sceneMeasureHint: string;           // forklaring mens verktøyet er på
   sceneMeasureClear: string;
+  /** Målene ved siden av det som er valgt i scenen — hele ordet. */
+  dimWidth: string;
+  dimDepth: string;
+  dimHeight: string;
+  /** Samme mål i de smale kolonnene i Egenskaper — én bokstav. */
+  dimWidthShort: string;
+  dimDepthShort: string;
+  dimHeightShort: string;
   shortcutsSectionMeasure: string;
   shortcutsMeasureToggle: string;
   shortcutsMeasureClear: string;
@@ -470,6 +494,8 @@ export const NB_TEXTS: AkseTexts = {
   shapePyramid: 'Pyramide',
   shapeWedge: 'Kile',
   shapeTorus: 'Smultring',
+  shapeHemisphere: 'Halvkule',
+  shapeHalfTorus: 'Flat smultring',
   shapeDrawingToolsHeading: 'Tegneverktøy',
   shapePrimitivesHeading: 'Grunnfigurer',
   shapeWithHotkey: '{label} (tast {hotkey})',
@@ -497,6 +523,18 @@ export const NB_TEXTS: AkseTexts = {
   transformIncreaseSize: 'Øk størrelse {axis}',
   transformSketchLockedTooltip: 'Endre i Plantegning-editor',
   transformSizeSketchHint: 'Bredde og dybde redigeres i Plantegning-editoren.',
+  transformRadialLabel: 'Rund kopiering',
+  transformRadialCount: 'Antall i alt',
+  transformRadialApply: 'Kopier rundt',
+  transformRadialTooltip: 'Hvor mange det skal bli i alt, originalen medregnet.',
+  transformRadialAxis: 'Akse å kopiere rundt',
+  transformRadialAxisTooltip: 'Kopier rundt {axis}-aksen',
+  transformRadialHint: 'Legger kopier jevnt fordelt rundt midten av platen. Z gir en krans som ligger flatt, X og Y en ring som står på høykant. Flytt figuren ut fra midten først — står den midt på, havner kopiene oppå hverandre.',
+  transformEngraveLabel: 'Navn på flaten',
+  transformEngravePlaceholder: 'Skriv et navn',
+  transformEngraveSunken: 'Grav inn',
+  transformEngraveRaised: 'Hev opp',
+  transformEngraveHint: 'Legger teksten på toppen av figuren og grupperer dem. Gravert blir et spor, hevet står opp fra flaten.',
   transformScaleLabel: 'Skaler (%)',
   transformScaleSketchLockedTooltip: 'Skaler i Plantegning-editoren',
   transformScalePercentTooltip: 'Prosent av nåværende størrelse',
@@ -684,6 +722,8 @@ export const NB_TEXTS: AkseTexts = {
   sceneHome: 'Hjem',
   sceneMoveTip: 'Flytt (T)',
   sceneMove: 'Flytt',
+  sceneResize: 'Størrelse',
+  sceneResizeTip: 'Bare størrelse — håndtakene uten flyttepilene (Y)',
   sceneRotateAxis: 'Roter rundt {axis}-aksen',
   sceneRotateCCWTooltip: 'Roter mot klokka rundt {axis} ({deg}°)',
   sceneRotateCCW: 'Roter mot klokka',
@@ -767,6 +807,12 @@ export const NB_TEXTS: AkseTexts = {
   sceneMeasureTooltip: 'Mål avstand — klikk to punkter ({key})',
   sceneMeasureHint: 'Klikk to punkter for å måle. Punktene fester seg til hjørner og kanter.',
   sceneMeasureClear: 'Tøm målene',
+  dimWidth: 'Bredde',
+  dimDepth: 'Dybde',
+  dimHeight: 'Høyde',
+  dimWidthShort: 'B',
+  dimDepthShort: 'D',
+  dimHeightShort: 'H',
   shortcutsSectionMeasure: 'Måling og snapping',
   shortcutsMeasureToggle: 'Måleverktøy av og på',
   shortcutsMeasureClear: 'Avbryt målingen — og lukk verktøyet',
@@ -856,6 +902,8 @@ export const EN_TEXTS: AkseTexts = {
   shapePyramid: 'Pyramid',
   shapeWedge: 'Wedge',
   shapeTorus: 'Torus',
+  shapeHemisphere: 'Half sphere',
+  shapeHalfTorus: 'Flat torus',
   shapeDrawingToolsHeading: 'Drawing tools',
   shapePrimitivesHeading: 'Basic shapes',
   shapeWithHotkey: '{label} (key {hotkey})',
@@ -883,6 +931,18 @@ export const EN_TEXTS: AkseTexts = {
   transformIncreaseSize: 'Increase size {axis}',
   transformSketchLockedTooltip: 'Change in the Blueprint editor',
   transformSizeSketchHint: 'Width and depth are edited in the Blueprint editor.',
+  transformRadialLabel: 'Copy in a circle',
+  transformRadialCount: 'Total number',
+  transformRadialApply: 'Copy around',
+  transformRadialTooltip: 'How many there should be in total, the original included.',
+  transformRadialAxis: 'Axis to copy around',
+  transformRadialAxisTooltip: 'Copy around the {axis} axis',
+  transformRadialHint: 'Places copies evenly around the middle of the plate. Z gives a wreath lying flat, X and Y a ring standing up. Move the shape away from the middle first — in the middle the copies land on top of each other.',
+  transformEngraveLabel: 'Name on the surface',
+  transformEngravePlaceholder: 'Type a name',
+  transformEngraveSunken: 'Engrave',
+  transformEngraveRaised: 'Raise',
+  transformEngraveHint: 'Puts the text on top of the shape and groups them. Engraved becomes a groove, raised stands up from the surface.',
   transformScaleLabel: 'Scale (%)',
   transformScaleSketchLockedTooltip: 'Scale in the Blueprint editor',
   transformScalePercentTooltip: 'Percent of current size',
@@ -1070,6 +1130,8 @@ export const EN_TEXTS: AkseTexts = {
   sceneHome: 'Home',
   sceneMoveTip: 'Move (T)',
   sceneMove: 'Move',
+  sceneResize: 'Size',
+  sceneResizeTip: 'Size only — the handles without the move arrows (Y)',
   sceneRotateAxis: 'Rotate around the {axis} axis',
   sceneRotateCCWTooltip: 'Rotate counter-clockwise around {axis} ({deg}°)',
   sceneRotateCCW: 'Rotate counter-clockwise',
@@ -1153,6 +1215,12 @@ export const EN_TEXTS: AkseTexts = {
   sceneMeasureTooltip: 'Measure distance — click two points ({key})',
   sceneMeasureHint: 'Click two points to measure. The points snap to corners and edges.',
   sceneMeasureClear: 'Clear measurements',
+  dimWidth: 'Width',
+  dimDepth: 'Depth',
+  dimHeight: 'Height',
+  dimWidthShort: 'W',
+  dimDepthShort: 'D',
+  dimHeightShort: 'H',
   shortcutsSectionMeasure: 'Measuring and snapping',
   shortcutsMeasureToggle: 'Turn the measuring tool on and off',
   shortcutsMeasureClear: 'Cancel the measurement — and close the tool',
