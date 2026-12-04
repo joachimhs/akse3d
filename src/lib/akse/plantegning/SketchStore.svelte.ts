@@ -122,12 +122,19 @@ export class SketchStore {
     this.snapshot();
     const idSet = new Set(ids);
     const newIds: string[] = [];
+    const groupMap = new Map<string, string>();
     const toAdd = this.figures
       .filter(f => idSet.has(f.id))
       .map(f => {
+        let groupId = f.groupId;
+        if (groupId) {
+          if (!groupMap.has(groupId)) groupMap.set(groupId, uuid());
+          groupId = groupMap.get(groupId);
+        }
         const copy: SketchFigure = {
           ...f,
           id: uuid(),
+          ...(groupId ? { groupId } : {}),
           position: { x: f.position.x + 5, y: f.position.y + 5 },
         };
         newIds.push(copy.id);

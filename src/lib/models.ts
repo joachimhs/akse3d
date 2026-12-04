@@ -22,6 +22,10 @@ export interface Shape {
   color: string;
   mode: 'solid' | 'hole';
   groupId: string | null;
+  /** Hierarki av gruppe-ID-er fra ytterste til innerste (groupPath[0] === groupId).
+   *  Brukes for nøstet CSG slik at et hull kun kutter figurene i sin egen gruppe,
+   *  og ikke figurer som grupperes inn senere. Utelatt på eldre prosjekter. */
+  groupPath?: string[];
   text?: string;
   textHeight?: number;
   points?: number[];        // DEPRECATED — bruk `paths`. Backwards-compat.

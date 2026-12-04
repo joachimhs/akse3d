@@ -53,15 +53,19 @@ export function extrudeSketch(data: SketchData): THREE.BufferGeometry | null {
 }
 
 /**
- * Beregn 2D-bounding-box for sketchen. Brukes til å sette `Shape.size`
- * ved addShape og updateShape.
+ * Beregn 2D-bounding-box for sketchen etter 2D-CSG (hull trukket fra), slik at
+ * `Shape.size` stemmer eksakt med geometrien `extrudeSketch` faktisk bygger.
  */
 export function computeSketchBbox(data: SketchData): { width: number; height: number } {
   if (data.figures.length === 0) return { width: 0, height: 0 };
+  const polys = data.figures.map(polygonize);
+  const result = csg2d(polys);
+  if (result.length === 0) return { width: 0, height: 0 };
+
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-  for (const fig of data.figures) {
-    const ring = polygonize(fig).ring;
-    for (const [x, y] of ring) {
+  for (const poly of result) {
+    // poly[0] er ytre ring; hullene ligger alltid innenfor.
+    for (const [x, y] of poly[0]) {
       if (x < minX) minX = x;
       if (x > maxX) maxX = x;
       if (y < minY) minY = y;

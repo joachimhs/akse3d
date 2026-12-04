@@ -35,6 +35,58 @@ export interface ResizeMember {
   id: string;
   position: Vec3;
   size: Vec3;
+  rotation?: Vec3;
+}
+
+/**
+ * Halv utstrekning langs [X, Y, Z] i brukerens rom etter at figurens
+ * Euler-rotasjon (XYZ, grader) er påført — nøyaktig samme rotasjonsmatrise
+ * som `applyTransform` i shapes.ts.
+ *
+ * Lokalt i Three.js har geometrien halv-utstrekningene (size[0]/2, size[2]/2, size[1]/2)
+ * langs (threeX, threeY, threeZ), der threeY = bruker-Z (høyde) og threeZ = −bruker-Y (dybde).
+ * For en urotért figur ([0, 0, 0]) gir dette [size[0]/2, size[1]/2, size[2]/2].
+ */
+export function rotatedHalfExtents(size: Vec3, rotation?: Vec3): Vec3 {
+  const hx = size[0] / 2;
+  const hy = size[2] / 2; // Three.js Y = bruker Z (høyde)
+  const hz = size[1] / 2; // Three.js Z = −bruker Y (dybde)
+
+  if (!rotation || (rotation[0] === 0 && rotation[1] === 0 && rotation[2] === 0)) {
+    return [hx, hz, hy];
+  }
+
+  const deg = Math.PI / 180;
+  const rx = rotation[0] * deg;
+  const ry = rotation[1] * deg;
+  const rz = rotation[2] * deg;
+
+  const a = Math.cos(rx), b = Math.sin(rx);
+  const c = Math.cos(ry), d = Math.sin(ry);
+  const e = Math.cos(rz), f = Math.sin(rz);
+
+  // Samme matrise som THREE.Matrix4.makeRotationFromEuler(new Euler(rx, ry, rz, 'XYZ'))
+  const r00 = c * e;
+  const r01 = -c * f;
+  const r02 = d;
+
+  const r10 = a * f + b * d * e;
+  const r11 = a * e - b * d * f;
+  const r12 = -b * c;
+
+  const r20 = b * f - a * d * e;
+  const r21 = b * e + a * d * f;
+  const r22 = a * c;
+
+  const halfUserX = Math.abs(r00) * hx + Math.abs(r01) * hy + Math.abs(r02) * hz;
+  const halfUserZ = Math.abs(r10) * hx + Math.abs(r11) * hy + Math.abs(r12) * hz;
+  const halfUserY = Math.abs(r20) * hx + Math.abs(r21) * hy + Math.abs(r22) * hz;
+
+  return [halfUserX, halfUserY, halfUserZ];
+}
+
+export function shapeHalfExtents(shape: { size: Vec3; rotation?: Vec3 }): Vec3 {
+  return rotatedHalfExtents(shape.size, shape.rotation);
 }
 
 export interface SelectionBox {
@@ -55,9 +107,10 @@ export function selectionBox(members: ResizeMember[]): SelectionBox | null {
   const min: Vec3 = [Infinity, Infinity, Infinity];
   const max: Vec3 = [-Infinity, -Infinity, -Infinity];
   for (const m of members) {
+    const half = rotatedHalfExtents(m.size, m.rotation);
     for (let a = 0; a < 3; a++) {
-      min[a] = Math.min(min[a], m.position[a] - m.size[a] / 2);
-      max[a] = Math.max(max[a], m.position[a] + m.size[a] / 2);
+      min[a] = Math.min(min[a], m.position[a] - half[a]);
+      max[a] = Math.max(max[a], m.position[a] + half[a]);
     }
   }
   return { min, max };
@@ -76,7 +129,11 @@ export function selectionBox(members: ResizeMember[]): SelectionBox | null {
  * alle flyttes nøyaktig like mye.
  */
 export function groundedDelta(members: ResizeMember[], delta: Vec3): Vec3 {
-  const box = selectionBox(members);
+  return groundedDeltaForBox(selectionBox(members), delta);
+}
+
+/** Samme bakke-stopp, men for en ferdig beregnet boks (f.eks. kompilert CSG-gruppe med hull). */
+export function groundedDeltaForBox(box: SelectionBox | null, delta: Vec3): Vec3 {
   if (!box) return delta;
   const bunn = box.min[2];
   if (bunn + delta[2] >= 0) return delta;

@@ -33,6 +33,7 @@
   const isMac =
     typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
   const mod = isMac ? '⌘' : 'Ctrl+';
+  const KEY_DUPLICATE = `${mod}D`;
   const KEY_GROUP = `${mod}G`;
   const KEY_UNGROUP = `${mod}⇧G`;
   const KEY_UNDO = `${mod}Z`;
@@ -41,6 +42,13 @@
   function activate(id: typeof tools[number]['id']) {
     store.activeTool = id;
     if (id !== 'select') store.deselectAll();
+  }
+
+  let canDuplicate = $derived(store.selectedIds.size > 0);
+
+  function duplicateSelected() {
+    const newIds = store.duplicateFigures([...store.selectedIds]);
+    if (newIds.length > 0) store.select(newIds);
   }
 
   let canGroup = $derived.by(() => {
@@ -77,6 +85,16 @@
   </div>
 
   <hr />
+
+  <button
+    onclick={duplicateSelected}
+    disabled={!canDuplicate}
+    title={canDuplicate ? config.texts.plantegningDuplicateTooltip : config.texts.plantegningDuplicateDisabledTooltip}
+  >
+    <span class="icon"><i class="fa-solid fa-clone" aria-hidden="true"></i></span>
+    <span class="label">{config.texts.plantegningDuplicate}</span>
+    <kbd class="shortcut">{KEY_DUPLICATE}</kbd>
+  </button>
 
   <button
     onclick={() => store.groupSelected()}

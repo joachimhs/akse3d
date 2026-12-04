@@ -12,6 +12,8 @@
   import { ProjectStore, STORE_CONTEXT_KEY } from '$lib/akse/ProjectStore.svelte';
   import { CsgEngine, CSG_ENGINE_CONTEXT_KEY, buildShapeGeometry, type CompiledMesh } from '$lib/akse/csgEngine';
   import { buildGeometry, defaultsForKind, applyTransform } from '$lib/akse/shapes';
+  import { shapeHalfExtents } from '$lib/akse/resizeSelection';
+  import { rotateShapesRigidly } from '$lib/akse/groupRotation';
   import {
     orbitAroundTarget,
     panInScreenPlane,
@@ -34,6 +36,7 @@
     anchorFor,
     draggedCorner,
     groundedDelta,
+    groundedDeltaForBox,
     resizeFactors,
     resizeSelection,
     type HandleId,
@@ -75,13 +78,6 @@
   let transformControls: TransformControls;
   let gizmoTarget: THREE.Object3D | null = null;
   let gizmoMode = $state<'translate' | 'rotate' | 'scale'>('translate');
-
-  // Vis mode-bar når minst én figur (eller gruppe) er valgt og vi er i mus-modus
-  const showModeBar = $derived(
-    store.inputMode === 'pointer' &&
-    store.selectedShapes().length >= 1 &&
-    !store.readOnly,
-  );
   let labelRenderer: CSS2DRenderer;
   let dimensionRoot: THREE.Group;
   let isDragging = false;
@@ -105,28 +101,71 @@
   let gizmoStartPos: [number, number, number] | null = null;
   /** Posisjonene til alle valgte figurer da gizmo-draget startet. */
   let gizmoStartShapes = new Map<string, [number, number, number]>();
-  /** Samme utvalg som bokser — brukes til å stoppe draget ved arbeidsplaten. */
-  let gizmoStartMembers: ResizeMember[] = [];
+  /** Samme utvalg som boks — brukes til å stoppe draget ved arbeidsplaten
+   *  (inkluderer sann CSG-boks for grupper der et hull har kuttet bunnen). */
+  let gizmoStartBox: { min: [number, number, number]; max: [number, number, number] } | null = null;
 
-  // Rotate-drag state (når gizmoMode === 'rotate' og bruker drar på meshen)
+  // Rotate-drag state (når gizmoMode === 'rotate' og bruker drar på buepil eller mesh)
   let isRotating = false;
   let rotateShapeId: string | null = null;
   let rotateStartX = 0;
   let rotateStartDeg = 0;
-  let rotateAxis = $state<0 | 1 | 2>(2);  // 0=X, 1=Y, 2=Z. Default Z (vertikal — vanligst for "dreie").
+  let rotateAxis = $state<0 | 1 | 2>(1);  // 1=Snu flatt på platen (Three.js Y), 0=Vipp ↕ (X), 2=Vipp ↔ (Z)
   // Rotasjons-snap bor i store.rotateSnapDeg (deles med Egenskaper-panelet)
   let moveSnapMm = $state<number>(1);  // 0.1 / 0.5 / 1 / 10 — steg ved piltast-flytting + gizmo-snap
 
-  // Akse-definisjon for rotér-knappene (↻ X osv.) + aksefarge.
-  const ROTATE_AXES: { axis: 0 | 1 | 2; label: string; cls: string; color: string }[] = [
-    { axis: 0, label: 'X', cls: 'axis-x', color: '#d33' },
-    { axis: 1, label: 'Y', cls: 'axis-y', color: '#2a7' },
-    { axis: 2, label: 'Z', cls: 'axis-z', color: '#07c' },
+  // Barnevennlig akse-definisjon for rotering: «Snu» (grønn, flatt på platen) først!
+  const ROTATE_AXES: { axis: 0 | 1 | 2; labelKey: 'sceneRotateSpin' | 'sceneRotateTiltFront' | 'sceneRotateTiltSide'; cls: string; color: string; hex: number }[] = [
+    { axis: 1, labelKey: 'sceneRotateSpin',      cls: 'axis-y', color: '#16a34a', hex: 0x16a34a },
+    { axis: 0, labelKey: 'sceneRotateTiltFront', cls: 'axis-x', color: '#dc2626', hex: 0xdc2626 },
+    { axis: 2, labelKey: 'sceneRotateTiltSide',  cls: 'axis-z', color: '#2563eb', hex: 0x2563eb },
   ];
+  const rotateAxisDef = (axis: 0 | 1 | 2) => ROTATE_AXES.find((a) => a.axis === axis) ?? ROTATE_AXES[0];
+
+  // 3D-buepiler rundt valgt figur/gruppe (Tinkercad-stil) + live grad-merke under drag.
+  let rotArcRoot: THREE.Group;
+  let hoveredArcAxis = $state<0 | 1 | 2 | null>(null);
+  let arcDragBadge = $state<{ x: number; y: number; deg: number; axis: 0 | 1 | 2 } | null>(null);
+  let arcDragState: {
+    axis: 0 | 1 | 2;
+    pivot: [number, number, number];
+    pivotThree: THREE.Vector3;
+    screenTangent: { x: number; y: number };
+    startClientX: number;
+    startClientY: number;
+    startShapes: Array<{ id: string; position: [number, number, number]; rotation: [number, number, number] }>;
+    startSliderAngle: number;
+    lastSnapped: number;
+  } | null = null;
 
   // Gruppe-rotasjon: husk start-posisjoner OG start-rotasjoner for alle medlemmer + senter
   let groupRotateStartShapes = new Map<string, { position: [number, number, number]; rotation: [number, number, number] }>();
   let groupRotateCenter: [number, number, number] = [0, 0, 0];
+  let groupRotateStartSliderAngle = 0;
+
+  // Slider-vinkel for grupperte / flere valgte figurer: spore direkte i [0, 360)
+  // i stedet for å lese Euler-vinkelen tilbake fra kvaternion-dekomponering (som
+  // hopper ved ±90° på Y-aksen pga. kanonisk Euler-intervall).
+  let groupSliderAngle = $state(0);
+  let lastGroupSliderKey = '';
+  let sliderStartShapes: Array<{ id: string; position: [number, number, number]; rotation: [number, number, number] }> | null = null;
+  let sliderStartPivot: [number, number, number] = [0, 0, 0];
+  let sliderStartAngle = 0;
+  let sliderTxOpen = $state(false);
+
+  $effect(() => {
+    const key = [...store.selectedIds].sort().join(',') + '|' + rotateAxis;
+    if (key !== lastGroupSliderKey) {
+      lastGroupSliderKey = key;
+      const sel = untrack(() => store.selectedShapes());
+      if (sel.length === 1) {
+        const raw = sel[0].rotation[rotateAxis] ?? 0;
+        groupSliderAngle = ((raw % 360) + 360) % 360;
+      } else {
+        groupSliderAngle = 0;
+      }
+    }
+  });
 
   // Ghost-preview state for click-to-place
   let previewMesh: THREE.Mesh | null = null;
@@ -301,6 +340,9 @@
     handleRoot = new THREE.Group();
     scene.add(handleRoot);
 
+    rotArcRoot = new THREE.Group();
+    scene.add(rotArcRoot);
+
     // Lys
     const ambient = new THREE.AmbientLight(0xffffff, 0.6);
     scene.add(ambient);
@@ -346,7 +388,7 @@
         for (const s of valgt) {
           gizmoStartShapes.set(s.id, [...s.position] as [number, number, number]);
         }
-        gizmoStartMembers = selectionMembers();
+        gizmoStartBox = store.selectionBounds(valgt);
         beginSnap(valgt.map((s) => s.id));
         // Bare flytting kan forskyves live: en rotasjon endrer selve
         // geometrien (den bakes inn), og må bygges om.
@@ -355,7 +397,7 @@
       } else {
         gizmoStartPos = null;
         gizmoStartShapes.clear();
-        gizmoStartMembers = [];
+        gizmoStartBox = null;
         endSnap();
         endLiveMove();
         store.endTransaction();
@@ -734,7 +776,287 @@
       id: s.id,
       position: [...s.position] as [number, number, number],
       size: [...s.size] as [number, number, number],
+      rotation: [...s.rotation] as [number, number, number],
     }));
+  }
+
+  function clearRotationArcs() {
+    if (!rotArcRoot) return;
+    while (rotArcRoot.children.length > 0) {
+      const child = rotArcRoot.children[0];
+      rotArcRoot.remove(child);
+      child.traverse((o) => {
+        const m = o as THREE.Mesh;
+        m.geometry?.dispose?.();
+        if (Array.isArray(m.material)) m.material.forEach((mat) => mat.dispose());
+        else (m.material as THREE.Material)?.dispose?.();
+      });
+    }
+  }
+
+  /**
+   * Bygg tre tydelige, fargekodede 3D-buepiler rundt valgt figur eller gruppe
+   * (Tinkercad-stil) i Roter-modus:
+   *  - Grønn (akse 1): vannrett bue → snu flatt rundt på platen
+   *  - Rød   (akse 0): loddrett bue → vipp forover/bakover
+   *  - Blå   (akse 2): loddrett bue → vipp sideveis
+   */
+  function updateRotationArcs() {
+    clearRotationArcs();
+    if (!rotArcRoot || store.readOnly || gizmoMode !== 'rotate') return;
+    const sel = store.selectedShapes();
+    if (sel.length === 0) return;
+    const b = store.selectionBounds(sel);
+    if (!b) return;
+
+    const cx = (b.min[0] + b.max[0]) / 2;
+    const cy = (b.min[1] + b.max[1]) / 2;
+    const cz = (b.min[2] + b.max[2]) / 2;
+    const maxHalf = Math.max(
+      (b.max[0] - b.min[0]) / 2,
+      (b.max[1] - b.min[1]) / 2,
+      (b.max[2] - b.min[2]) / 2,
+      10,
+    );
+    const radius = maxHalf * 1.35 + 8;
+    const tube = Math.max(0.7, radius * 0.032);
+    const hitTube = Math.max(3.2, radius * 0.13);
+    const arcLen = Math.PI * 0.42;
+    const coneR = tube * 2.5;
+    const coneH = tube * 5.2;
+
+    rotArcRoot.position.set(cx, cz, -cy);
+
+    for (const def of ROTATE_AXES) {
+      const isHighlight = hoveredArcAxis === def.axis || rotateAxis === def.axis;
+      const g = new THREE.Group();
+      g.userData = { rotArcAxis: def.axis };
+
+      const mat = new THREE.MeshBasicMaterial({
+        color: def.hex,
+        depthTest: false,
+        transparent: true,
+        opacity: isHighlight ? 0.96 : 0.62,
+      });
+      // Diskret hel sirkel for aktiv/hovret akse så man ser rotasjonsplanet tydelig
+      if (isHighlight) {
+        const ringMat = new THREE.MeshBasicMaterial({
+          color: def.hex,
+          depthTest: false,
+          transparent: true,
+          opacity: 0.18,
+        });
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(radius, tube * 0.45, 8, 48), ringMat);
+        ring.renderOrder = 19;
+        g.add(ring);
+      }
+
+      // Selve buen (sentrert rundt vinkel θ = 0 i lokalt XY-plan)
+      const startAngle = -arcLen / 2;
+      const arcMesh = new THREE.Mesh(new THREE.TorusGeometry(radius, tube, 10, 28, arcLen), mat);
+      arcMesh.rotation.z = startAngle;
+      arcMesh.renderOrder = 20;
+      arcMesh.userData = { rotArcAxis: def.axis };
+      g.add(arcMesh);
+
+      // To pilspisser i hver ende av buen
+      for (const endSign of [-1, 1] as const) {
+        const a = endSign * (arcLen / 2);
+        const cone = new THREE.Mesh(new THREE.ConeGeometry(coneR, coneH, 12), mat);
+        cone.position.set(Math.cos(a) * radius, Math.sin(a) * radius, 0);
+        // Tangenten langs sirkelen er (-sin a, cos a); pek utover i begge ender
+        cone.rotation.z = a + (endSign === 1 ? 0 : Math.PI);
+        cone.renderOrder = 20;
+        cone.userData = { rotArcAxis: def.axis };
+        g.add(cone);
+      }
+
+      // Usynlig, tykkere treff-sone så barna slipper å sikte på pikselnivå
+      const hitMat = new THREE.MeshBasicMaterial({
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        depthTest: false,
+      });
+      const hitMesh = new THREE.Mesh(new THREE.TorusGeometry(radius, hitTube, 8, 20, arcLen + 0.25), hitMat);
+      hitMesh.rotation.z = startAngle - 0.125;
+      hitMesh.userData = { rotArcAxis: def.axis };
+      g.add(hitMesh);
+
+      // Orienter lokalt XY-plan (normal +Z) til riktig rotasjonsplan i Three.js-rom (Y opp).
+      // Med Euler 'XYZ' skjer Rz FØRST (i selve planet, uten å tippe det), deretter Rx/Ry.
+      if (def.axis === 1) {
+        // Snu flatt på platen: eksakt i XZ-planet (normal ±Y), bue foran-høyre mot kamera
+        g.rotation.set(Math.PI / 2, 0, Math.PI * 0.25);
+      } else if (def.axis === 0) {
+        // Vipp forover/bakover: eksakt i YZ-planet (normal +X), bue oppe-foran
+        g.rotation.set(0, Math.PI / 2, Math.PI * 0.35);
+      } else {
+        // Vipp sideveis: eksakt i XY-planet (normal +Z), bue oppe-høyre
+        g.rotation.set(0, 0, Math.PI * 0.35);
+      }
+
+      rotArcRoot.add(g);
+    }
+  }
+
+  function hitRotationArcHit(e: PointerEvent): { axis: 0 | 1 | 2; point: THREE.Vector3 } | null {
+    if (!rotArcRoot || rotArcRoot.children.length === 0 || !renderer || !camera) return null;
+    const rect = renderer.domElement.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((e.clientX - rect.left) / rect.width) * 2 - 1,
+      -((e.clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    const rc = new THREE.Raycaster();
+    rc.setFromCamera(ndc, camera);
+    const hits = rc.intersectObjects(rotArcRoot.children, true);
+    for (const h of hits) {
+      const axis = h.object.userData?.rotArcAxis;
+      if (axis === 0 || axis === 1 || axis === 2) return { axis, point: h.point.clone() };
+    }
+    return null;
+  }
+
+  function hitRotationArc(e: PointerEvent): 0 | 1 | 2 | null {
+    return hitRotationArcHit(e)?.axis ?? null;
+  }
+
+  /** Projiser 3D-tangenten til positiv rotasjon ved `hitPoint` til en 2D-skjermvektor. */
+  function computeScreenTangent(
+    hitPoint: THREE.Vector3,
+    pivotThree: THREE.Vector3,
+    normal: THREE.Vector3,
+  ): { x: number; y: number } {
+    if (!renderer || !camera) return { x: 1, y: 0 };
+    const radial = hitPoint.clone().sub(pivotThree);
+    const tangent3D = normal.clone().cross(radial);
+    if (tangent3D.lengthSq() < 1e-6) return { x: 1, y: 0 };
+    tangent3D.normalize();
+
+    const p1 = hitPoint.clone().project(camera);
+    const p2 = hitPoint.clone().add(tangent3D).project(camera);
+    const rect = renderer.domElement.getBoundingClientRect();
+    const dx = ((p2.x - p1.x) * rect.width) / 2;
+    const dy = (-(p2.y - p1.y) * rect.height) / 2;
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-4) return { x: 1, y: 0 };
+    return { x: dx / len, y: dy / len };
+  }
+
+  function tryStartArcRotate(e: PointerEvent): boolean {
+    if (store.readOnly || gizmoMode !== 'rotate') return false;
+    const hit = hitRotationArcHit(e);
+    if (!hit) return false;
+    const sel = store.selectedShapes();
+    if (sel.length === 0) return false;
+
+    const axis = hit.axis;
+    rotateAxis = axis;
+    const pivot = selectionCenter(sel);
+    const pivotThree = new THREE.Vector3(pivot[0], pivot[2], -pivot[1]);
+    const normal =
+      axis === 0 ? new THREE.Vector3(1, 0, 0) :
+      axis === 1 ? new THREE.Vector3(0, 1, 0) :
+                   new THREE.Vector3(0, 0, 1);
+    const screenTangent = computeScreenTangent(hit.point, pivotThree, normal);
+
+    arcDragState = {
+      axis,
+      pivot,
+      pivotThree,
+      screenTangent,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      startShapes: sel.map((s) => ({
+        id: s.id,
+        position: [...s.position] as [number, number, number],
+        rotation: [...s.rotation] as [number, number, number],
+      })),
+      startSliderAngle: groupSliderAngle,
+      lastSnapped: 0,
+    };
+    const rect = renderer.domElement.getBoundingClientRect();
+    arcDragBadge = { x: e.clientX - rect.left, y: e.clientY - rect.top, deg: 0, axis };
+    controls.enabled = false;
+    beginLiveRotate(sel.map((s) => s.id), axis, pivotThree);
+    return true;
+  }
+
+  function updateArcRotate(e: PointerEvent): boolean {
+    if (!arcDragState) return false;
+    const st = arcDragState;
+    // Dra langs retningen pilen faktisk peker på skjermen — lineært, forutsigbart
+    // og helt uten hopp eller fortegnsbytte fra alle kameravinkler.
+    const projPx =
+      (e.clientX - st.startClientX) * st.screenTangent.x +
+      (e.clientY - st.startClientY) * st.screenTangent.y;
+    const rawDeg = projPx * 0.65;
+    const snap = e.altKey ? 1 : store.rotateSnapDeg;
+    const snapped = Math.round(rawDeg / snap) * snap;
+
+    if (snapped !== st.lastSnapped) {
+      st.lastSnapped = snapped;
+      applyLiveRotate(snapped);
+      groupSliderAngle = (((st.startSliderAngle + snapped) % 360) + 360) % 360;
+    }
+
+    const rect = renderer.domElement.getBoundingClientRect();
+    arcDragBadge = { x: e.clientX - rect.left, y: e.clientY - rect.top, deg: snapped, axis: st.axis };
+    return true;
+  }
+
+  function endArcRotate(): boolean {
+    if (!arcDragState) return false;
+    const st = arcDragState;
+    arcDragState = null;
+    arcDragBadge = null;
+    controls.enabled = true;
+
+    // Skriv resultatet én gang til storen når brukeren slipper — null CSG-lagg under draget!
+    if (st.lastSnapped !== 0) {
+      if (st.startShapes.length === 1) {
+        const s0 = st.startShapes[0];
+        const updates = rotateShapesRigidly([s0], st.axis, st.lastSnapped, st.pivot);
+        const u = updates.get(s0.id);
+        if (u) store.updateShape(s0.id, { rotation: u.rotation });
+      } else {
+        const updates = rotateShapesRigidly(st.startShapes, st.axis, st.lastSnapped, st.pivot);
+        store.applyRigidTransforms(updates);
+      }
+    }
+    endLiveRotate();
+    return true;
+  }
+
+  /** Rotér ett fast antall grader (f.eks. ±90°) rundt aktiv akse. */
+  function quickRotate(deltaDeg: number) {
+    if (store.readOnly) return;
+    const sel = store.selectedShapes();
+    if (sel.length === 0) return;
+    if (sel.length === 1) {
+      const sh = sel[0];
+      const updates = rotateShapesRigidly([sh], rotateAxis, deltaDeg, sh.position);
+      const u = updates.get(sh.id);
+      if (u) store.updateShape(sh.id, { rotation: u.rotation });
+      return;
+    }
+    const pivot = selectionCenter(sel);
+    const updates = rotateShapesRigidly(sel, rotateAxis, deltaDeg, pivot);
+    store.applyRigidTransforms(updates);
+    groupSliderAngle = (((groupSliderAngle + deltaDeg) % 360) + 360) % 360;
+  }
+
+  /** Nullstill rotasjon (tilbake til 0° på alle akser for én figur). */
+  function resetRotation() {
+    if (store.readOnly) return;
+    const sel = store.selectedShapes();
+    if (sel.length === 1) {
+      store.updateShape(sel[0].id, { rotation: [0, 0, 0] });
+      groupSliderAngle = 0;
+    } else if (sel.length > 1 && groupSliderAngle !== 0) {
+      quickRotate(-groupSliderAngle);
+      groupSliderAngle = 0;
+    }
   }
 
   function clearResizeHandles() {
@@ -1188,7 +1510,8 @@
       return;
     }
 
-    // Dra-håndtakene ligger oppå figuren og må få klikket før utvelgingen.
+    // 3D-buepiler i Roter-modus og dra-håndtak i Størrelse/Flytt-modus får klikket først.
+    if (tryStartArcRotate(e)) return;
     if (tryStartResize(e)) return;
 
     // Griper brukeren i et gizmo-håndtak, er det TransformControls som skal ha
@@ -1281,28 +1604,27 @@
         });
       }
 
-      // Beregn gruppe-senter (eller bare shape-senter hvis kun én)
+      // Beregn gruppe-senter (bruker sann CSG-boks for grupper med hull)
       if (rotShapes.length === 1) {
         groupRotateCenter = [...rotShapes[0].position] as [number, number, number];
       } else {
-        let minX = Infinity, maxX = -Infinity;
-        let minY = Infinity, maxY = -Infinity;
-        let minZ = Infinity, maxZ = -Infinity;
-        for (const s of rotShapes) {
-          minX = Math.min(minX, s.position[0] - s.size[0] / 2);
-          maxX = Math.max(maxX, s.position[0] + s.size[0] / 2);
-          minY = Math.min(minY, s.position[1] - s.size[1] / 2);
-          maxY = Math.max(maxY, s.position[1] + s.size[1] / 2);
-          minZ = Math.min(minZ, s.position[2] - s.size[2] / 2);
-          maxZ = Math.max(maxZ, s.position[2] + s.size[2] / 2);
+        const b = store.selectionBounds(rotShapes);
+        if (b) {
+          groupRotateCenter = [
+            (b.min[0] + b.max[0]) / 2,
+            (b.min[1] + b.max[1]) / 2,
+            (b.min[2] + b.max[2]) / 2,
+          ];
+        } else {
+          groupRotateCenter = [...rotShapes[0].position] as [number, number, number];
         }
-        groupRotateCenter = [(minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2];
       }
 
       isRotating = true;
       rotateShapeId = shape.id;  // bare brukt som "noe er valgt"-flagg
       rotateStartX = e.clientX;
       rotateStartDeg = 0;  // gruppe-modus: vi sporer delta, ikke absolutt
+      groupRotateStartSliderAngle = groupSliderAngle;
       controls.enabled = false;
       store.beginTransaction();
       return;
@@ -1489,6 +1811,17 @@
 
     updateHandleHover(e);
 
+    if (updateArcRotate(e)) return;
+
+    // Hover-feedback på 3D-buepilene i Roter-modus
+    if (gizmoMode === 'rotate' && !isRotating && !isBoxSelecting && !isDragging) {
+      const hitAxis = hitRotationArc(e);
+      if (hitAxis !== hoveredArcAxis) hoveredArcAxis = hitAxis;
+      if (renderer) renderer.domElement.style.cursor = hitAxis !== null ? 'grab' : '';
+    } else if (hoveredArcAxis !== null) {
+      hoveredArcAxis = null;
+    }
+
     // Ghost-preview: følg muse-pekeren langs arbeidsflaten når en figur er pending
     if (previewMesh && store.pendingShapeKind) {
       const rect = renderer.domElement.getBoundingClientRect();
@@ -1522,55 +1855,28 @@
       const rawDeg = dx / pxPerDeg;
       const snappedDelta = Math.round(rawDeg / store.rotateSnapDeg) * store.rotateSnapDeg;
 
-      // Anvend rotasjon på alle gruppe-medlemmer
-      const radDelta = (snappedDelta * Math.PI) / 180;
-      const cos = Math.cos(radDelta);
-      const sin = Math.sin(radDelta);
-
-      for (const [id, start] of groupRotateStartShapes.entries()) {
-        // 1) Roter posisjon rundt gruppe-senter
-        const rx = start.position[0] - groupRotateCenter[0];
-        const ry = start.position[1] - groupRotateCenter[1];
-        const rz = start.position[2] - groupRotateCenter[2];
-        let nx = rx, ny = ry, nz = rz;
-        if (rotateAxis === 0) {
-          // Rundt X: roter (Y, Z)
-          ny = ry * cos - rz * sin;
-          nz = ry * sin + rz * cos;
-        } else if (rotateAxis === 1) {
-          // Rundt Y: roter (X, Z)
-          nx = rx * cos + rz * sin;
-          nz = -rx * sin + rz * cos;
-        } else {
-          // Rundt Z: roter (X, Y)
-          nx = rx * cos - ry * sin;
-          ny = rx * sin + ry * cos;
-        }
-        const newPos: [number, number, number] = [
-          Math.round(groupRotateCenter[0] + nx),
-          Math.round(groupRotateCenter[1] + ny),
-          Math.round(groupRotateCenter[2] + nz),
-        ];
-
-        // 2) Legg delta til figurens egen rotasjon på samme akse.
-        // (Forenklet: ignorerer at Euler-rotasjons-orden kan gjøre dette unøyaktig
-        //  for kombinerte ikke-uniforme rotasjoner. OK for kjernebruk.)
+      // Anvend stiv kvaternion-rotasjon på alle medlemmer rundt gruppe-senteret
+      if (groupRotateStartShapes.size === 1) {
+        const [[id, start]] = groupRotateStartShapes.entries();
         const newRot = [...start.rotation] as [number, number, number];
         let r = start.rotation[rotateAxis] + snappedDelta;
         r = r % 360;
         if (r > 180) r -= 360;
         if (r < -180) r += 360;
         newRot[rotateAxis] = r;
-
         const current = store.project.shapes.find((s) => s.id === id);
-        if (current && (
-          current.position[0] !== newPos[0] ||
-          current.position[1] !== newPos[1] ||
-          current.position[2] !== newPos[2] ||
-          current.rotation[rotateAxis] !== r
-        )) {
-          store.updateShape(id, { position: newPos, rotation: newRot });
+        if (current && current.rotation[rotateAxis] !== r) {
+          store.updateShape(id, { rotation: newRot });
         }
+      } else {
+        const startList = [...groupRotateStartShapes.entries()].map(([id, s]) => ({
+          id,
+          position: s.position,
+          rotation: s.rotation,
+        }));
+        const updates = rotateShapesRigidly(startList, rotateAxis, snappedDelta, groupRotateCenter);
+        store.applyRigidTransforms(updates);
+        groupSliderAngle = (((groupRotateStartSliderAngle + snappedDelta) % 360) + 360) % 360;
       }
       return;
     }
@@ -1628,6 +1934,7 @@
     // Gizmoen ble eventuelt satt til side for et håndtak; den skal være med igjen.
     if (transformControls) transformControls.enabled = true;
 
+    if (endArcRotate()) return;
     if (isBoxSelecting) {
       isBoxSelecting = false;
       controls.enabled = true;
@@ -1713,9 +2020,9 @@
     // Track shapes (Svelte 5 reactivity)
     const shapes = store.project.shapes;
     if (rebuildTimer) clearTimeout(rebuildTimer);
-    // Under en flytting eller en størrelsesendring bygges ingenting om —
-    // se liveMove og liveResize.
-    if (liveMove || liveResize) return;
+    // Under en flytting, størrelsesendring eller live rotasjon bygges ingenting om —
+    // se liveMove, liveResize og liveRotate.
+    if (liveMove || liveResize || liveRotate) return;
     rebuildTimer = setTimeout(() => rebuildMeshes(shapes), 50);
   });
 
@@ -1759,6 +2066,69 @@
     rebuildMeshes(store.project.shapes);
   }
 
+  // ── Live rotasjon uten å bygge om CSG ─────────────────────────────────────
+  // Mens brukeren drar i en 3D-buepil eller vinkel-slideren, roteres de ferdig
+  // kompilerte meshene direkte i Three.js (60 fps uten CSG-lagg). Når man
+  // slipper, lagres resultatet én gang til storen og scenen bygges om.
+  let liveRotate: {
+    pivotThree: THREE.Vector3;
+    axis: 0 | 1 | 2;
+    meshes: Array<{ obj: THREE.Object3D; basePos: THREE.Vector3; baseQuat: THREE.Quaternion }>;
+  } | null = null;
+
+  function beginLiveRotate(ids: string[], axis: 0 | 1 | 2, pivotThree: THREE.Vector3) {
+    if (!shapeRoot) return;
+    const berørt = new Set(ids);
+    const meshes = shapeRoot.children
+      .filter((c) => {
+        const shapeIds: string[] = c.userData.shapeIds ?? [];
+        return shapeIds.some((id) => berørt.has(id));
+      })
+      .map((obj) => ({
+        obj,
+        basePos: obj.position.clone(),
+        baseQuat: obj.quaternion.clone(),
+      }));
+    liveRotate = { pivotThree: pivotThree.clone(), axis, meshes };
+    if (rotArcRoot) {
+      for (const child of rotArcRoot.children) {
+        child.visible = child.userData?.rotArcAxis === axis;
+      }
+      rotArcRoot.quaternion.identity();
+    }
+  }
+
+  function applyLiveRotate(deltaDeg: number) {
+    if (!liveRotate) return;
+    const { pivotThree, axis, meshes } = liveRotate;
+    const axisVec =
+      axis === 0 ? new THREE.Vector3(1, 0, 0) :
+      axis === 1 ? new THREE.Vector3(0, 1, 0) :
+                   new THREE.Vector3(0, 0, 1);
+    const q = new THREE.Quaternion().setFromAxisAngle(axisVec, THREE.MathUtils.degToRad(deltaDeg));
+    for (const { obj, basePos, baseQuat } of meshes) {
+      obj.position.copy(basePos).sub(pivotThree).applyQuaternion(q).add(pivotThree);
+      obj.quaternion.copy(q).multiply(baseQuat);
+    }
+    if (rotArcRoot) {
+      rotArcRoot.quaternion.copy(q);
+    }
+  }
+
+  function endLiveRotate() {
+    if (!liveRotate) return;
+    for (const { obj, basePos, baseQuat } of liveRotate.meshes) {
+      obj.position.copy(basePos);
+      obj.quaternion.copy(baseQuat);
+    }
+    if (rotArcRoot) {
+      rotArcRoot.quaternion.identity();
+      for (const child of rotArcRoot.children) child.visible = true;
+    }
+    liveRotate = null;
+    rebuildMeshes(store.project.shapes);
+  }
+
   // Utvalget endret seg: meshene er de samme, men gizmoen skal flytte seg.
   //
   // Figurene leses med untrack. Leses de sporet, blir denne effekten også en
@@ -1799,11 +2169,30 @@
     updateResizeHandles();
   });
 
+  // 3D-buepilene i Roter-modus følger utvalg, posisjon, aktiv akse og hover.
   $effect(() => {
-    // Track selection AND project shapes (so labels move when shape moves)
+    void store.selectedIds;
+    void store.project.shapes;
+    void store.compiledGroupBounds;
+    void gizmoMode;
+    void rotateAxis;
+    void hoveredArcAxis;
+    if (!rotArcRoot || liveRotate) return;
+    updateRotationArcs();
+  });
+
+  $effect(() => {
+    // Track selection, project shapes og modus-/snap-state (så kontrollene ved
+    // siden av figuren alltid er oppdaterte).
     const _ids = store.selectedIds;
     const _shapes = store.project.shapes;
+    void gizmoMode;
+    void moveSnapMm;
+    void store.rotateSnapDeg;
+    void store.readOnly;
+    void store.inputMode;
     if (!dimensionRoot || !labelRenderer) return;
+    if (liveRotate) return;
     updateDimensionLabels();
   });
 
@@ -1887,11 +2276,14 @@
   function renderSingleShapeDimensions(s: typeof store.project.shapes[0]) {
     const isSketch = s.kind === 'sketch';
     const px = s.position[0], py = s.position[1], pz = s.position[2];
-    const w = s.size[0], d = s.size[1], h = s.size[2];
+    const half = shapeHalfExtents(s);
+    const w = half[0] * 2, d = half[1] * 2, h = half[2] * 2;
 
     const offset = 10;
 
     const stack = createDimStack();
+    const modeBtns = createModeButtons();
+    if (modeBtns) stack.append(modeBtns);
     // For sketch-shapes endres B og D inne i Plantegning-editoren, ikke her —
     // skjul dem så de ikke ser ut til å være redigerbare.
     if (!isSketch) {
@@ -1900,8 +2292,8 @@
     }
     stack.append(createSizeLabel(s.id, 'size', 2, config.texts.dimHeight, s.size[2]));
 
-    const cornerZ = Math.round(pz - h / 2);
-    stack.append(createZLiftLabel(s.id, cornerZ, s.size[2]));
+    const cornerZ = Math.round(pz - half[2]);
+    stack.append(createZLiftLabel(s.id, cornerZ));
 
     if (isSketch) stack.append(createEditSketchButton(s.id));
 
@@ -1910,31 +2302,24 @@
     // Løfte-linja: fra arbeidsflaten opp til figurens bunn. Den viser en
     // avstand man ellers ikke ser — at figuren svever — og er den eneste
     // guiden som sier noe etter at målene flyttet til lista ved siden av.
-    if (pz - h / 2 > 0) {
+    if (pz - half[2] > 0.05) {
       // Ved front-venstre hjørne, ikke midt under figuren: der står gizmoens
       // loddrette pil, og linja ville forsvunnet bak den.
-      const hjørneX = px - w / 2;
-      const hjørneZ = -py + d / 2;
+      const hjørneX = px - half[0];
+      const hjørneZ = -py + half[1];
       addGuideLine(
         new THREE.Vector3(hjørneX, 0, hjørneZ),
-        new THREE.Vector3(hjørneX, pz - h / 2, hjørneZ),
+        new THREE.Vector3(hjørneX, pz - half[2], hjørneZ),
       );
     }
   }
 
   function renderGroupDimensions(shapes: typeof store.project.shapes) {
-    // Beregn samlet bounding-box i bruker-rom
-    let minX = Infinity, maxX = -Infinity;
-    let minY = Infinity, maxY = -Infinity;
-    let minZ = Infinity, maxZ = -Infinity;
-    for (const s of shapes) {
-      minX = Math.min(minX, s.position[0] - s.size[0] / 2);
-      maxX = Math.max(maxX, s.position[0] + s.size[0] / 2);
-      minY = Math.min(minY, s.position[1] - s.size[1] / 2);
-      maxY = Math.max(maxY, s.position[1] + s.size[1] / 2);
-      minZ = Math.min(minZ, s.position[2] - s.size[2] / 2);
-      maxZ = Math.max(maxZ, s.position[2] + s.size[2] / 2);
-    }
+    // Beregn samlet bounding-box i bruker-rom (bruker sann CSG-boks for grupper med hull)
+    const b = store.selectionBounds(shapes);
+    if (!b) return;
+    const [minX, minY, minZ] = b.min;
+    const [maxX, maxY, maxZ] = b.max;
     const w = maxX - minX;
     const d = maxY - minY;
     const h = maxZ - minZ;
@@ -1946,6 +2331,8 @@
     const ids = shapes.map((s) => s.id);
 
     const stack = createDimStack();
+    const modeBtns = createModeButtons();
+    if (modeBtns) stack.append(modeBtns);
     stack.append(createGroupSizeLabel(ids, 0, config.texts.dimWidth, w));
     stack.append(createGroupSizeLabel(ids, 1, config.texts.dimDepth, d));
     stack.append(createGroupSizeLabel(ids, 2, config.texts.dimHeight, h));
@@ -1955,7 +2342,7 @@
     mountDimStack(stack, { cx, cy, cz, w, d, h, offset });
 
     // Som for enkeltfigur: bare løfte-linja.
-    if (cz - h / 2 > 0) {
+    if (cz - h / 2 > 0.05) {
       const hjørneX = cx - w / 2;
       const hjørneZ = -cy + d / 2;
       addGuideLine(
@@ -1991,6 +2378,9 @@
     outline: none;
   `;
 
+  // Indeks til neste etikett i mål-lista som skal åpnes etter Tab / Shift+Tab.
+  let pendingDimEditIndex: number | null = null;
+
   /**
    * Bytt en etikett til et redigeringsfelt — men behold «B:» og «mm» rundt det.
    * Uten dem står man igjen med en naken tallboks, og ser ikke lenger hvilket
@@ -2017,6 +2407,28 @@
     div.replaceChildren(foran, input, bak);
     input.focus();
     input.select();
+
+    // Tab / Shift+Tab lagrer verdien og hopper rett til neste/forrige mål i lista.
+    input.addEventListener('keydown', (ke) => {
+      if (ke.key !== 'Tab') return;
+      const stack = div.parentElement;
+      if (!stack) return;
+      const labels = [...stack.querySelectorAll<HTMLElement>('.akse-dim-label')];
+      const idx = labels.indexOf(div);
+      if (idx === -1) return;
+      const nextIdx = ke.shiftKey ? idx - 1 : idx + 1;
+      if (nextIdx < 0 || nextIdx >= labels.length) return;
+      ke.preventDefault();
+      ke.stopPropagation();
+      pendingDimEditIndex = nextIdx;
+      input.blur();
+      // Hvis verdien var uendret trigges ingen reaktiv re-render; bygg om lista
+      // i neste microtask så neste felt likevel åpnes.
+      queueMicrotask(() => {
+        if (pendingDimEditIndex !== null) updateDimensionLabels();
+      });
+    });
+
     return input;
   }
 
@@ -2096,12 +2508,13 @@
         const newCornerZ = Math.max(0, Number(input.value) || 0);
         const delta = newCornerZ - cornerZ;
         if (delta === 0) return;
-        // Flytt hele gruppen vertikalt
+        // Flytt hele gruppen vertikalt som ett stivt utvalg
         const groupShapes = store.project.shapes.filter((s) => ids.includes(s.id));
+        const updates = new Map<string, { position: [number, number, number] }>();
         for (const s of groupShapes) {
-          const newPos = [s.position[0], s.position[1], s.position[2] + delta] as [number, number, number];
-          store.updateShape(s.id, { position: newPos });
+          updates.set(s.id, { position: [s.position[0], s.position[1], s.position[2] + delta] });
         }
+        store.applyRigidTransforms(updates);
       };
       input.addEventListener('blur', commit, { once: true });
       input.addEventListener('keydown', (ke) => {
@@ -2115,6 +2528,129 @@
     });
 
     return div;
+  }
+
+  /**
+   * Modus-velger (Flytt / Størrelse / Roter) med snap-rad i samme mørke boks
+   * rett ved siden av valgte figur(er).
+   */
+  function createModeButtons(): HTMLDivElement | null {
+    if (store.readOnly) return null;
+    const hasSnapRow = gizmoMode === 'translate' || gizmoMode === 'rotate';
+
+    const box = document.createElement('div');
+    box.style.cssText = `
+      pointer-events: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      background: rgba(15, 23, 42, 0.86);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      border-radius: ${hasSnapRow ? '12px' : '999px'};
+      padding: ${hasSnapRow ? '5px 6px' : '3px'};
+      box-shadow: 0 4px 12px rgba(15, 23, 42, 0.25);
+      user-select: none;
+    `;
+    box.addEventListener('pointerdown', (e) => e.stopPropagation());
+    box.addEventListener('click', (e) => e.stopPropagation());
+
+    // Rad 1: Flytt · Størrelse · Roter
+    const modeRow = document.createElement('div');
+    modeRow.style.cssText = 'display: flex; align-items: center; gap: 3px;';
+
+    const items: Array<{ mode: 'translate' | 'scale' | 'rotate'; icon: string; label: string; tip: string }> = [
+      { mode: 'translate', icon: 'fa-up-down-left-right', label: config.texts.sceneMove, tip: config.texts.sceneMoveTip },
+      { mode: 'scale', icon: 'fa-up-right-and-down-left-from-center', label: config.texts.sceneResize, tip: config.texts.sceneResizeTip },
+      { mode: 'rotate', icon: 'fa-rotate-right', label: config.texts.sceneRotateMode, tip: config.texts.sceneRotateModeTip },
+    ];
+
+    for (const item of items) {
+      const active = gizmoMode === item.mode;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.title = item.tip;
+      btn.setAttribute('aria-pressed', String(active));
+      btn.style.cssText = `
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 4px 9px;
+        background: ${active ? 'var(--primary-color, #2563eb)' : 'transparent'};
+        color: ${active ? '#ffffff' : '#e2e8f0'};
+        border: none;
+        border-radius: 999px;
+        font-size: 11.5px;
+        font-weight: 600;
+        font-family: inherit;
+        white-space: nowrap;
+        cursor: pointer;
+      `;
+      btn.innerHTML = `<i class="fa-solid ${item.icon}" aria-hidden="true"></i><span>${item.label}</span>`;
+      btn.addEventListener('pointerdown', (e) => e.stopPropagation());
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        setGizmoMode(item.mode);
+      });
+      modeRow.appendChild(btn);
+    }
+    box.appendChild(modeRow);
+
+    // Rad 2: Snap-valg (kun i Flytt- og Roter-modus)
+    if (hasSnapRow) {
+      const snapRow = document.createElement('div');
+      snapRow.style.cssText = `
+        display: flex;
+        align-items: center;
+        gap: 3px;
+        padding-top: 4px;
+        border-top: 1px solid rgba(255, 255, 255, 0.12);
+      `;
+
+      const lbl = document.createElement('span');
+      lbl.textContent = gizmoMode === 'rotate' ? config.texts.transformSnap : 'Snap:';
+      lbl.style.cssText = 'font-size: 10.5px; color: #94a3b8; margin: 0 2px 0 3px; white-space: nowrap;';
+      snapRow.appendChild(lbl);
+
+      const makeSnapPill = (text: string, active: boolean, onClick: () => void) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = text;
+        b.setAttribute('aria-pressed', String(active));
+        b.style.cssText = `
+          padding: 2.5px 7px;
+          border: none;
+          border-radius: 999px;
+          background: ${active ? 'var(--primary-color, #2563eb)' : 'rgba(255, 255, 255, 0.1)'};
+          color: ${active ? '#ffffff' : '#e2e8f0'};
+          font-size: 10.5px;
+          font-weight: 600;
+          font-family: inherit;
+          white-space: nowrap;
+          cursor: pointer;
+        `;
+        b.addEventListener('pointerdown', (e) => e.stopPropagation());
+        b.addEventListener('click', (e) => {
+          e.stopPropagation();
+          onClick();
+        });
+        return b;
+      };
+
+      if (gizmoMode === 'translate') {
+        for (const mm of [0.1, 0.5, 1, 10]) {
+          snapRow.appendChild(makeSnapPill(`${mm} mm`, moveSnapMm === mm, () => setMoveSnap(mm)));
+        }
+      } else if (gizmoMode === 'rotate') {
+        for (const deg of [1, 22.5, 45, 90]) {
+          snapRow.appendChild(makeSnapPill(`${deg}°`, store.rotateSnapDeg === deg, () => setRotateSnap(deg)));
+        }
+      }
+
+      box.appendChild(snapRow);
+    }
+
+    return box;
   }
 
   function createGroupActionButtons(shapes: typeof store.project.shapes): HTMLDivElement | null {
@@ -2244,6 +2780,19 @@
     obj.position.copy(dimStackAnchor(box));
     dimensionRoot.add(obj);
     dimStack = { obj, box };
+
+    if (pendingDimEditIndex !== null) {
+      const idx = pendingDimEditIndex;
+      pendingDimEditIndex = null;
+      // CSS2DRenderer legger først `stack` inn i DOM-en ved render(). Uten et
+      // synkront render-kall her er `target` frakoblet DOM-en når click()/focus()/select()
+      // kjører, slik at feltet mister fokus og teksten ikke blir markert.
+      if (labelRenderer && scene && camera) {
+        labelRenderer.render(scene, camera);
+      }
+      const target = stack.querySelectorAll<HTMLElement>('.akse-dim-label')[idx];
+      if (target) target.click();
+    }
   }
 
   /**
@@ -2354,7 +2903,6 @@
   function createZLiftLabel(
     shapeId: string,
     cornerZ: number,
-    sizeZ: number,
   ): HTMLDivElement {
     const div = document.createElement('div');
     div.className = 'akse-dim-label';
@@ -2372,7 +2920,7 @@
         const newCornerZ = Math.max(0, Number(input.value) || 0);
         const shape = store.project.shapes.find((s) => s.id === shapeId);
         if (shape) {
-          const newCenterZ = newCornerZ + sizeZ / 2;
+          const newCenterZ = newCornerZ + shapeHalfExtents(shape)[2];
           const newPos: [number, number, number] = [
             shape.position[0],
             shape.position[1],
@@ -2426,20 +2974,14 @@
   }
 
   function updateGizmo() {
-    // Kun i pointer-modus, og ikke i størrelse-modus (håndtakene eier da flaten)
-    if (store.inputMode !== 'pointer' || gizmoMode === 'scale') {
+    // Kun i pointer-modus og Flytt-modus: Størrelse eies av hjørnehåndtakene,
+    // og Roter eies av de tre 3D-buepilene (som virker likt på én og flere figurer).
+    if (store.inputMode !== 'pointer' || gizmoMode !== 'translate') {
       transformControls?.detach();
       return;
     }
     const selected = store.selectedShapes();
     if (selected.length === 0) {
-      transformControls?.detach();
-      return;
-    }
-    // Flere figurer flyttes samlet. Rotasjon av en gruppe skjer ved å dra i
-    // figuren selv (Roter-modus roterer hele utvalget rundt midten), så der
-    // vises ingen ringer.
-    if (selected.length > 1 && gizmoMode !== 'translate') {
       transformControls?.detach();
       return;
     }
@@ -2480,13 +3022,7 @@
 
   /** Midtpunktet i boksen rundt flere figurer, i brukerens rom. */
   function selectionCenter(shapes: Shape[]): [number, number, number] {
-    const box = selectionBox(
-      shapes.map((s) => ({
-        id: s.id,
-        position: [...s.position] as [number, number, number],
-        size: [...s.size] as [number, number, number],
-      })),
-    );
+    const box = store.selectionBounds(shapes);
     if (!box) return [0, 0, 0];
     return [
       (box.min[0] + box.max[0]) / 2,
@@ -2520,8 +3056,8 @@
       // Stoppet mot arbeidsplaten regnes på selve flyttingen, ikke etterpå på
       // figuren: storen løfter en figur som havner under platen, og da ville
       // den forskjøvet seg i forhold til forhåndsvisningen i scenen.
-      const delta = groundedDelta(
-        gizmoStartMembers,
+      const delta = groundedDeltaForBox(
+        gizmoStartBox,
         applySnap(
           [
             posisjon[0] - gizmoStartPos[0],
@@ -2572,8 +3108,8 @@
     if (!gizmoTarget || !gizmoStartPos) return;
     const p = gizmoTarget.position;
     const nå: [number, number, number] = [Math.round(p.x), Math.round(-p.z), Math.round(p.y)];
-    const delta = groundedDelta(
-      gizmoStartMembers,
+    const delta = groundedDeltaForBox(
+      gizmoStartBox,
       applySnap(
         [nå[0] - gizmoStartPos[0], nå[1] - gizmoStartPos[1], nå[2] - gizmoStartPos[2]],
         [0, 1, 2],
@@ -2587,11 +3123,13 @@
       gizmoStartPos[2] + delta[2],
     ]);
     applyLiveMove(delta);
+    const updates = new Map<string, { position: [number, number, number] }>();
     for (const [id, start] of gizmoStartShapes.entries()) {
-      store.updateShape(id, {
+      updates.set(id, {
         position: [start[0] + delta[0], start[1] + delta[1], start[2] + delta[2]],
       });
     }
+    store.applyRigidTransforms(updates);
   }
 
   function handleKeyDown(e: KeyboardEvent) {
@@ -2667,21 +3205,17 @@
 
   function setGizmoMode(mode: 'translate' | 'rotate' | 'scale') {
     gizmoMode = mode;
-    // Roter-modus viser bare ringen for aksen man har valgt (se setRotateAxis).
-    // De flaggene gjelder gizmoen som helhet, ikke bare ringene — blir de
-    // stående, kommer man tilbake til Flytt med bare én pil igjen, og de to
-    // andre retningene lar seg verken se eller dra i.
-    if (mode !== 'rotate' && transformControls) {
+    if (transformControls) {
       transformControls.showX = true;
       transformControls.showY = true;
       transformControls.showZ = true;
     }
-    if (mode === 'scale') {
-      // Størrelse styres av hjørnehåndtakene, ikke av en gizmo.
+    if (mode !== 'translate') {
       transformControls?.detach();
       return;
     }
-    transformControls?.setMode(mode);
+    transformControls?.setMode('translate');
+    updateGizmo();
   }
 
   function setRotateSnap(deg: number) {
@@ -2692,36 +3226,64 @@
   function setRotateAxis(axis: 0 | 1 | 2) {
     rotateAxis = axis;
     setGizmoMode('rotate');
-    // Vise kun valgt akse-ring på gizmo for tydelighet
-    if (transformControls) {
-      transformControls.showX = axis === 0;
-      transformControls.showY = axis === 2;  // user Z = three Y
-      transformControls.showZ = axis === 1;  // user Y = three Z (med swap)
-    }
   }
 
-  // Vinkel-slider: absolutt rotasjon (0–360°) rundt den aktive aksen for valgt(e)
-  // figur(er). Verdien speiler første valgte figur og holdes i sync med gizmo-drag.
-  // Aktiv rotasjons-akse (for visuell indikasjon: farge på slider/piler + akse-merke).
-  let activeAxis = $derived(ROTATE_AXES[rotateAxis]);
+  // Aktiv rotasjons-akse (for farge og navn på slider/knapper).
+  let activeAxis = $derived(rotateAxisDef(rotateAxis));
 
-  let sliderAngle = $derived.by(() => {
+  let sliderAngle = $derived(store.selectedIds.size === 0 ? 0 : groupSliderAngle);
+
+  let sliderLastDelta = 0;
+
+  function beginSliderRotate() {
+    if (sliderTxOpen) return;
     const sel = store.selectedShapes();
-    if (sel.length === 0) return 0;
-    const raw = sel[0].rotation[rotateAxis] ?? 0;
-    return ((raw % 360) + 360) % 360;  // normaliser til [0, 360)
-  });
+    if (sel.length === 0) return;
+    sliderTxOpen = true;
+    sliderLastDelta = 0;
+    sliderStartShapes = sel.map((s) => ({
+      id: s.id,
+      position: [...s.position] as [number, number, number],
+      rotation: [...s.rotation] as [number, number, number],
+    }));
+    sliderStartPivot = sel.length === 1 ? ([...sel[0].position] as [number, number, number]) : selectionCenter(sel);
+    sliderStartAngle = sliderAngle;
+    const pivotThree = new THREE.Vector3(sliderStartPivot[0], sliderStartPivot[2], -sliderStartPivot[1]);
+    beginLiveRotate(sel.map((s) => s.id), rotateAxis, pivotThree);
+  }
 
-  /** Sett absolutt rotasjon rundt aktiv akse for alle valgte figurer. */
+  function endSliderRotate() {
+    if (!sliderTxOpen) return;
+    const shapes = sliderStartShapes;
+    const delta = sliderLastDelta;
+    const pivot = sliderStartPivot;
+    sliderTxOpen = false;
+    sliderStartShapes = null;
+    sliderLastDelta = 0;
+
+    if (shapes && Math.abs(delta) > 1e-6) {
+      if (shapes.length === 1) {
+        const s0 = shapes[0];
+        const updates = rotateShapesRigidly([s0], rotateAxis, delta, pivot);
+        const u = updates.get(s0.id);
+        if (u) store.updateShape(s0.id, { rotation: u.rotation });
+      } else {
+        const updates = rotateShapesRigidly(shapes, rotateAxis, delta, pivot);
+        store.applyRigidTransforms(updates);
+      }
+    }
+    endLiveRotate();
+  }
+
+  /** Sett absolutt rotasjon rundt aktiv akse for alle valgte figurer (60fps live). */
   function applyRotationAngle(value: number) {
     if (store.readOnly) return;
-    for (const id of [...store.selectedIds]) {
-      const sh = store.project.shapes.find((s) => s.id === id);
-      if (!sh) continue;
-      const newRot = [...sh.rotation] as [number, number, number];
-      newRot[rotateAxis] = value;
-      store.updateShape(id, { rotation: newRot });
-    }
+    if (!sliderStartShapes) beginSliderRotate();
+    if (!sliderStartShapes) return;
+    const delta = value - sliderStartAngle;
+    sliderLastDelta = delta;
+    applyLiveRotate(delta);
+    groupSliderAngle = ((value % 360) + 360) % 360;
   }
 
   /** Velg snap-steg for flytting (piltaster + gizmo-drag). */
@@ -2734,34 +3296,37 @@
   function nudgeRotation(axis: 0 | 1 | 2, dir: 1 | -1) {
     if (store.readOnly) return;
     setRotateAxis(axis);  // velg akse + gå til rotér-modus (slider følger)
-    store.beginTransaction();
-    for (const id of [...store.selectedIds]) {
-      const sh = store.project.shapes.find((s) => s.id === id);
-      if (!sh) continue;
-      const newRot = [...sh.rotation] as [number, number, number];
-      newRot[axis] = sh.rotation[axis] + dir * store.rotateSnapDeg;
-      store.updateShape(id, { rotation: newRot });
+    const sel = store.selectedShapes();
+    if (sel.length === 0) return;
+    const delta = dir * store.rotateSnapDeg;
+    if (sel.length === 1) {
+      const sh = sel[0];
+      const updates = rotateShapesRigidly([sh], axis, delta, sh.position);
+      const u = updates.get(sh.id);
+      if (u) store.updateShape(sh.id, { rotation: u.rotation });
+      groupSliderAngle = (((groupSliderAngle + delta) % 360) + 360) % 360;
+      return;
     }
-    store.endTransaction();
+    const pivot = selectionCenter(sel);
+    const updates = rotateShapesRigidly(sel, axis, delta, pivot);
+    store.applyRigidTransforms(updates);
+    groupSliderAngle = (((groupSliderAngle + delta) % 360) + 360) % 360;
   }
 
   /** Flytt valgte figurer (dx,dy,dz i mm). dz>0 = oppover langs Z. Ett angre-steg.
-   *  Hele utvalget stopper samlet ved arbeidsplaten — se groundedDelta. */
+   *  Hele utvalget stopper samlet ved arbeidsplaten — se groundedDeltaForBox. */
   function nudgePosition(dx: number, dy: number, dz = 0) {
     if (store.readOnly) return;
-    const [sx, sy, sz] = groundedDelta(selectionMembers(), [dx, dy, dz]);
-    store.beginTransaction();
-    for (const id of [...store.selectedIds]) {
-      const sh = store.project.shapes.find((s) => s.id === id);
-      if (!sh) continue;
-      const newPos = [
-        sh.position[0] + sx,
-        sh.position[1] + sy,
-        sh.position[2] + sz,
-      ] as [number, number, number];
-      store.updateShape(id, { position: newPos });
+    const sel = store.selectedShapes();
+    if (sel.length === 0) return;
+    const [sx, sy, sz] = groundedDeltaForBox(store.selectionBounds(sel), [dx, dy, dz]);
+    const updates = new Map<string, { position: [number, number, number] }>();
+    for (const sh of sel) {
+      updates.set(sh.id, {
+        position: [sh.position[0] + sx, sh.position[1] + sy, sh.position[2] + sz],
+      });
     }
-    store.endTransaction();
+    store.applyRigidTransforms(updates);
   }
 
   // rAF-id for en utsatt tung rebuild (se rebuildMeshes).
@@ -2801,6 +3366,7 @@
     }
 
     const compiled = csgEngine.compile(shapes);
+    const groupBounds = new Map<string, { min: [number, number, number]; max: [number, number, number] }>();
     for (const c of compiled) {
       if (c.mesh) {
         // Behold det csgEngine alt har satt (isHoleGhost) — det avgjør både
@@ -2810,8 +3376,14 @@
         // bruker (x, y, z) → three (x, z, −y).
         c.mesh.position.set(c.origin[0], c.origin[2], -c.origin[1]);
         shapeRoot.add(c.mesh);
+        if (c.groupId) {
+          c.mesh.updateMatrixWorld(true);
+          const b = boundsOf(c.mesh);
+          if (b) groupBounds.set(c.groupId, b);
+        }
       }
     }
+    store.setCompiledGroupBounds(groupBounds);
 
     updateOverlapMarkers();
   }
@@ -2925,6 +3497,16 @@
     </div>
   {/if}
 
+  {#if arcDragBadge}
+    {@const badgeDef = rotateAxisDef(arcDragBadge.axis)}
+    <div
+      class="arc-drag-badge"
+      style="left: {arcDragBadge.x + 14}px; top: {arcDragBadge.y - 28}px; background: {badgeDef.color};"
+    >
+      {config.texts[badgeDef.labelKey]} {arcDragBadge.deg > 0 ? `+${arcDragBadge.deg}` : arcDragBadge.deg}°
+    </div>
+  {/if}
+
   {#if showBoxSelect}
     <div
       class="select-box"
@@ -3022,116 +3604,6 @@
         {/if}
       </div>
     </div>
-
-    {#if showModeBar}
-      <div class="tool-panel">
-        <div class="mode-bar">
-          <button
-            type="button"
-            class="mode-btn"
-            class:active={gizmoMode === 'translate'}
-            onclick={() => setGizmoMode('translate')}
-            title={config.texts.sceneMoveTip}
-          >
-            <i class="fa-solid fa-up-down-left-right icon" aria-hidden="true"></i>
-            <span class="label">{config.texts.sceneMove}</span>
-          </button>
-          <button
-            type="button"
-            class="mode-btn"
-            class:active={gizmoMode === 'scale'}
-            onclick={() => setGizmoMode('scale')}
-            title={config.texts.sceneResizeTip}
-          >
-            <i class="fa-solid fa-up-right-and-down-left-from-center icon" aria-hidden="true"></i>
-            <span class="label">{config.texts.sceneResize}</span>
-          </button>
-          <div class="divider"></div>
-          {#each ROTATE_AXES as a}
-            <button
-              type="button"
-              class="axis-btn {a.cls}"
-              class:active={gizmoMode === 'rotate' && rotateAxis === a.axis}
-              onclick={() => setRotateAxis(a.axis)}
-              title={interpolate(config.texts.sceneRotateAxis, { axis: a.label })}
-            >
-              <i class="fa-solid fa-rotate-right rot-icon" aria-hidden="true"></i>{a.label}
-            </button>
-          {/each}
-        </div>
-
-        {#if gizmoMode === 'rotate'}
-          <div class="rotate-row">
-              <button
-                type="button"
-                class="dir-btn"
-                style:color={activeAxis.color}
-                onclick={() => nudgeRotation(rotateAxis, -1)}
-                title={interpolate(config.texts.sceneRotateCCWTooltip, { axis: activeAxis.label, deg: `−${store.rotateSnapDeg}` })}
-                aria-label={config.texts.sceneRotateCCW}
-              ><i class="fa-solid fa-rotate-left" aria-hidden="true"></i></button>
-              <input
-                type="range"
-                class="rotate-slider"
-                style:accent-color={activeAxis.color}
-                min="0"
-                max="360"
-                step={store.rotateSnapDeg}
-                value={sliderAngle}
-                oninput={(e) => applyRotationAngle(Number(e.currentTarget.value))}
-                onfocus={() => store.beginTransaction()}
-                onblur={() => store.endTransaction()}
-                aria-label={interpolate(config.texts.sceneRotateFigure, { axis: activeAxis.label })}
-              />
-              <button
-                type="button"
-                class="dir-btn"
-                style:color={activeAxis.color}
-                onclick={() => nudgeRotation(rotateAxis, 1)}
-                title={interpolate(config.texts.sceneRotateCWTooltip, { axis: activeAxis.label, deg: `+${store.rotateSnapDeg}` })}
-                aria-label={config.texts.sceneRotateCW}
-              ><i class="fa-solid fa-rotate-right" aria-hidden="true"></i></button>
-              <span class="rotate-value">
-                <span class="rotate-axis" style:color={activeAxis.color}>{activeAxis.label}</span>
-                {Math.round(sliderAngle)}°
-              </span>
-            </div>
-            <div class="snap-row">
-              <span class="snap-label">{config.texts.transformSnap}</span>
-              {#each [1, 22.5, 45, 90] as deg}
-                <button
-                  type="button"
-                  class="snap-pill"
-                  class:active={store.rotateSnapDeg === deg}
-                  onclick={() => setRotateSnap(deg)}
-                >{deg}°</button>
-              {/each}
-            </div>
-        {/if}
-
-        {#if gizmoMode === 'translate'}
-          <div class="snap-row">
-            <span class="snap-label">Snap:</span>
-            {#each [0.1, 0.5, 1, 10] as mm}
-              <button
-                type="button"
-                class="snap-pill"
-                class:active={moveSnapMm === mm}
-                onclick={() => setMoveSnap(mm)}
-              >{mm} mm</button>
-            {/each}
-            <button
-              type="button"
-              class="snap-pill"
-              class:active={snapToFaces}
-              onclick={() => (snapToFaces = !snapToFaces)}
-              title={config.texts.sceneSnapFacesTooltip}
-              aria-pressed={snapToFaces}
-            >{config.texts.sceneSnapFaces}</button>
-          </div>
-        {/if}
-      </div>
-    {/if}
   </div>
 
   <ViewControls onOrbit={orbitCamera} onPan={panCamera} bottomInset={sceneBottomInset} />
@@ -3197,24 +3669,6 @@
     align-items: flex-start;
     gap: 8px;
     z-index: 5;
-  }
-  /* Ett samlet panel: modus-rad øverst, og (i rotér-modus) vinkel-slider + snap
-     under — panelet utvider seg nedover når rotasjon er valgt.
-     Flytende paneler over scenen bruker "glass"-uttrykket: blur + myk skygge. */
-  .tool-panel {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    align-self: flex-start;
-    background: rgba(255, 255, 255, 0.82);
-    backdrop-filter: blur(12px) saturate(1.4);
-    -webkit-backdrop-filter: blur(12px) saturate(1.4);
-    border: 1px solid rgba(15, 23, 42, 0.1);
-    border-radius: var(--akse-radius-md, 12px);
-    padding: 6px;
-    box-shadow: var(--akse-shadow-md, 0 2px 6px rgba(0, 0, 0, 0.15));
-    font-family: inherit;
-    font-size: 12px;
   }
   .home-btn {
     display: flex;
@@ -3297,123 +3751,17 @@
     padding: 1px 6px;
   }
 
-  .mode-bar {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-  }
-  .mode-btn {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    padding: 8px 12px;
-    background: transparent;
-    border: none;
-    border-radius: var(--akse-radius-sm, 8px);
-    cursor: pointer;
-    font-family: inherit;
-    font-size: 13px;
-    font-weight: 500;
-    color: #334155;
-    transition: background 0.15s, color 0.15s;
-  }
-  .mode-btn:hover { background: var(--akse-tint, #e8f0fe); }
-  .mode-btn.active {
-    background: var(--primary-color, #2563eb);
-    color: white;
-    box-shadow: 0 2px 8px var(--akse-ring, rgba(37, 99, 235, 0.3));
-  }
-  .mode-btn .icon { font-size: 15px; line-height: 1; }
-  .divider {
-    width: 1px;
-    background: rgba(15, 23, 42, 0.12);
-    margin: 4px 2px;
-  }
-  /* Akse-velgere (↻ X / ↻ Y / ↻ Z). Retningspilene ↺/↻ ligger ved slideren. */
-  .axis-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    border: none;
-    background: transparent;
-    cursor: pointer;
-    padding: 8px 10px;
-    border-radius: var(--akse-radius-sm, 8px);
-    font-family: inherit;
-    font-size: 14px;
-    font-weight: 600;
-    transition: background 0.15s, color 0.15s;
-  }
-  .axis-btn:hover { background: var(--akse-tint, #e8f0fe); }
-  .axis-btn .rot-icon { font-size: 12px; color: #64748b; }
-  .axis-btn.axis-x { color: #d33; }
-  .axis-btn.axis-y { color: #2a7; }
-  .axis-btn.axis-z { color: #07c; }
-  .axis-btn.active {
-    background: var(--primary-color, #2563eb);
-    color: white;
-    box-shadow: 0 2px 8px var(--akse-ring, rgba(37, 99, 235, 0.3));
-  }
-  .axis-btn.active .rot-icon { color: white; }
-  /* Retningspiler ↺/↻ (ved slideren) */
-  .dir-btn {
-    border: none;
-    background: transparent;
-    cursor: pointer;
-    padding: 5px 7px;
-    border-radius: var(--akse-radius-sm, 8px);
-    font-size: 14px;
-    line-height: 1;
-    color: var(--primary-color, #2563eb);
-    transition: background 0.15s, transform 0.1s;
-  }
-  .dir-btn:hover { background: var(--akse-tint, #dbe7fb); }
-  .dir-btn:active { transform: scale(0.9); }
-
-  .rotate-row {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .rotate-slider {
-    flex: 1;
-    accent-color: var(--primary-color, #2563eb);
-    cursor: pointer;
-  }
-  .rotate-value {
-    min-width: 48px;
-    text-align: right;
-    color: #334155;
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-  }
-  .rotate-axis { font-weight: 700; }
-  .snap-row {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-  }
-  .snap-label { color: #64748b; margin-right: 4px; }
-  .snap-pill {
+  .arc-drag-badge {
+    position: absolute;
+    pointer-events: none;
+    z-index: 30;
     padding: 4px 10px;
-    background: rgba(15, 23, 42, 0.05);
-    border: 1px solid transparent;
     border-radius: 999px;
-    cursor: pointer;
-    font-family: inherit;
-    font-size: 12px;
-    font-weight: 500;
-    color: #334155;
-    transition: background 0.15s, color 0.15s, border-color 0.15s;
-  }
-  .snap-pill:hover {
-    background: var(--akse-tint, #e8f0fe);
-    color: var(--primary-color, #2563eb);
-  }
-  .snap-pill.active {
-    background: var(--primary-color, #2563eb);
-    color: white;
-    border-color: var(--primary-color, #2563eb);
+    color: #fff;
+    font-size: 0.8rem;
+    font-weight: 700;
+    white-space: nowrap;
+    box-shadow: 0 3px 10px rgba(15, 23, 42, 0.25);
   }
 
   .select-box {

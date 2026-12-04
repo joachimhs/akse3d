@@ -194,57 +194,12 @@ export class CsgEngine {
       return { groupId, mesh: ghostGroup as unknown as THREE.Mesh, shapeIds, origin };
     }
 
-    const solidBrushes = solids.map((s) => this.makeBrush(s, origin)).filter(Boolean) as Brush[];
-    const holeBrushes = holes.map((s) => this.makeBrush(s, origin)).filter(Boolean) as Brush[];
-
-    if (solidBrushes.length === 0) {
-      return { groupId, mesh: null, shapeIds, origin };
-    }
-
+    const toDispose: Brush[] = [];
     try {
-      const intermediates: Brush[] = [];
-
-      // 1. Kombinér solidene til ett resultat-brush. Adskilte solider slås
-      //    sammen uten CSG (lineært, raskt) — union av adskilte volumer er bare
-      //    volumene satt sammen. Kun overlappende solider krever ekte boolsk
-      //    union via three-bvh-csg, som er tregt på kompleks geometri.
-      let result: Brush;
-      if (solidBrushes.length === 1) {
-        result = solidBrushes[0];
-      } else {
-        const mergedSolids = anyBrushesOverlap(solidBrushes)
-          ? null
-          : mergeDisjointBrushGeometries(solidBrushes);
-        if (mergedSolids) {
-          result = makeGeometryBrush(mergedSolids);
-          intermediates.push(result);
-        } else {
-          result = solidBrushes[0];
-          for (let i = 1; i < solidBrushes.length; i++) {
-            result = this.evaluator.evaluate(result, solidBrushes[i], ADDITION);
-            intermediates.push(result);
-          }
-        }
-      }
-
-      // 2. Trekk fra hullene. Flere adskilte hull (f.eks. gravert tekst + en
-      //    stjerne) slås først sammen til ETT brush, så det blir én subtraksjon
-      //    på det enkle solidet i stedet for flere sekvensielle subtraksjoner
-      //    der hver re-prosesserer et stadig mer komplekst mellomresultat.
-      if (holeBrushes.length > 0) {
-        let toSubtract = holeBrushes;
-        if (holeBrushes.length >= 2 && !anyBrushesOverlap(holeBrushes)) {
-          const mergedHoles = mergeDisjointBrushGeometries(holeBrushes);
-          if (mergedHoles) {
-            const holeBrush = makeGeometryBrush(mergedHoles);
-            intermediates.push(holeBrush);
-            toSubtract = [holeBrush];
-          }
-        }
-        for (const h of toSubtract) {
-          result = this.evaluator.evaluate(result, h, SUBTRACTION);
-          intermediates.push(result);
-        }
+      const evaluated = this.evaluateNode(shapes, 0, origin, toDispose);
+      if (!evaluated) {
+        for (const b of toDispose) (b as any).geometry.dispose();
+        return { groupId, mesh: null, shapeIds, origin };
       }
 
       // Hent farge fra første solid-shape (visning kun)
@@ -254,13 +209,9 @@ export class CsgEngine {
         ...SOLID_MATERIAL_DEFAULTS,
       });
 
-      const mesh = new THREE.Mesh((result as any).geometry.clone(), material);
+      const mesh = new THREE.Mesh((evaluated.brush as any).geometry.clone(), material);
 
-      // Dispose input-brushes og alle mellomresultater (siste resultat er
-      // allerede klonet inn i mesh-en over)
-      for (const b of solidBrushes) (b as any).geometry.dispose();
-      for (const b of holeBrushes) (b as any).geometry.dispose();
-      for (const b of intermediates) (b as any).geometry.dispose();
+      for (const b of toDispose) (b as any).geometry.dispose();
 
       return { groupId, mesh, shapeIds, origin };
     } catch (err) {
@@ -271,9 +222,7 @@ export class CsgEngine {
         `Faller tilbake til å vise solidene uten boolean-kombinasjon. Feil:`,
         err,
       );
-      // Cleanup input brushes
-      for (const b of solidBrushes) (b as any).geometry.dispose();
-      for (const b of holeBrushes) (b as any).geometry.dispose();
+      for (const b of toDispose) (b as any).geometry.dispose();
 
       // FALLBACK: vis hver solid som separat mesh i en Group, så brukeren
       // ihvertfall ser figurene (uten CSG-kombinasjon, uten hull).
@@ -304,9 +253,121 @@ export class CsgEngine {
     }
   }
 
+  /** Slå sammen én eller flere brushes til ett (rask sammenslåing hvis adskilte). */
+  private unionBrushes(brushes: Brush[], toDispose: Brush[]): Brush {
+    if (brushes.length === 1) return brushes[0];
+    const merged = anyBrushesOverlap(brushes) ? null : mergeDisjointBrushGeometries(brushes);
+    if (merged) {
+      const b = makeGeometryBrush(merged);
+      toDispose.push(b);
+      return b;
+    }
+    let result = brushes[0];
+    for (let i = 1; i < brushes.length; i++) {
+      result = this.evaluator.evaluate(result, brushes[i], ADDITION);
+      toDispose.push(result);
+    }
+    return result;
+  }
+
+  /**
+   * Rekursiv CSG-evaluering etter grupperingsrekkefølge (`groupPath`).
+   * Undergrupper evalueres ferdig før de kombineres på ytre nivå, slik at et
+   * hull i en tidligere gruppe aldri skjærer i figurer som grupperes inn senere.
+   */
+  private evaluateNode(
+    shapes: Shape[],
+    depth: number,
+    origin: [number, number, number],
+    toDispose: Brush[],
+  ): { brush: Brush; mode: 'solid' | 'hole' } | null {
+    const directSolids: Shape[] = [];
+    const directHoles: Shape[] = [];
+    const subGroups = new Map<string, Shape[]>();
+
+    for (const s of shapes) {
+      const path = effectiveGroupPath(s);
+      if (path.length > depth + 1) {
+        const subId = path[depth + 1];
+        let arr = subGroups.get(subId);
+        if (!arr) {
+          arr = [];
+          subGroups.set(subId, arr);
+        }
+        arr.push(s);
+      } else if (s.mode === 'hole') {
+        directHoles.push(s);
+      } else {
+        directSolids.push(s);
+      }
+    }
+
+    const solidBrushes: Brush[] = [];
+    const holeBrushes: Brush[] = [];
+
+    for (const s of directSolids) {
+      const b = this.makeBrush(s, origin);
+      if (b) { solidBrushes.push(b); toDispose.push(b); }
+    }
+    for (const h of directHoles) {
+      const b = this.makeBrush(h, origin);
+      if (b) { holeBrushes.push(b); toDispose.push(b); }
+    }
+    for (const subShapes of subGroups.values()) {
+      const sub = this.evaluateNode(subShapes, depth + 1, origin, toDispose);
+      if (!sub) continue;
+      if (sub.mode === 'hole') holeBrushes.push(sub.brush);
+      else solidBrushes.push(sub.brush);
+    }
+
+    if (solidBrushes.length === 0) {
+      if (holeBrushes.length === 0) return null;
+      return { brush: this.unionBrushes(holeBrushes, toDispose), mode: 'hole' };
+    }
+
+    let result = this.unionBrushes(solidBrushes, toDispose);
+
+    if (holeBrushes.length > 0) {
+      let toSubtract = holeBrushes;
+      if (holeBrushes.length >= 2 && !anyBrushesOverlap(holeBrushes)) {
+        const mergedHoles = mergeDisjointBrushGeometries(holeBrushes);
+        if (mergedHoles) {
+          const holeBrush = makeGeometryBrush(mergedHoles);
+          toDispose.push(holeBrush);
+          toSubtract = [holeBrush];
+        }
+      }
+      for (const h of toSubtract) {
+        result = this.evaluator.evaluate(result, h, SUBTRACTION);
+        toDispose.push(result);
+      }
+    }
+
+    return { brush: result, mode: 'solid' };
+  }
+
   private makeBrush(shape: Shape, origin: [number, number, number]): Brush | null {
     const geom = buildShapeGeometry(shape);
     if (!geom) return null;
+    // Hull som ligger kant-i-kant med en solid har koplanare flater. Ved skrå
+    // rotasjon kan flytetalls-avrunding (1e-6 mm) få three-bvh-csg til å legge
+    // igjen en papirtynn vegg. Et mikroskopisk påslag (0,004 mm per side) i
+    // hullets lokale rom bryter koplanariteten på tvers av alle vinkler.
+    if (shape.mode === 'hole') {
+      geom.computeBoundingBox();
+      const b = geom.boundingBox;
+      if (b) {
+        const HOLE_EPS = 0.008;
+        const sx = b.max.x - b.min.x;
+        const sy = b.max.y - b.min.y;
+        const sz = b.max.z - b.min.z;
+        geom.scale(
+          sx > 1e-4 ? (sx + HOLE_EPS) / sx : 1,
+          sy > 1e-4 ? (sy + HOLE_EPS) / sy : 1,
+          sz > 1e-4 ? (sz + HOLE_EPS) / sz : 1,
+        );
+      }
+    }
     const flyttet: Shape = {
       ...shape,
       position: [
@@ -434,14 +495,20 @@ function groupOrigin(shapes: Shape[]): [number, number, number] {
   return [...første.position] as [number, number, number];
 }
 
+function effectiveGroupPath(s: Shape): string[] {
+  if (s.groupPath && s.groupPath.length > 0) return s.groupPath;
+  return s.groupId ? [s.groupId] : [];
+}
+
 function hashGroup(shapes: Shape[], origin: [number, number, number]): string {
   const rel = (p: [number, number, number]) =>
     [p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]].join(',');
   const parts = [...shapes]
     .sort((a, b) => a.id.localeCompare(b.id))
     .map((s) => {
-      // color inkluderes i hash så fargeendring trigger cache-miss og nytt material
-      const base = `${s.id}|${s.kind}|${s.mode}|${s.color}|${rel(s.position)}|${s.rotation.join(',')}|${s.size.join(',')}`;
+      // color og groupPath inkluderes i hash så farge- eller nøstingsendring trigger ny CSG
+      const pathStr = effectiveGroupPath(s).join('/');
+      const base = `${s.id}|${s.kind}|${s.mode}|${pathStr}|${s.color}|${rel(s.position)}|${s.rotation.join(',')}|${s.size.join(',')}`;
       if (s.kind === 'text') {
         return `${base}|${s.text}|${s.textHeight ?? ''}`;
       }

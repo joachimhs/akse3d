@@ -3,6 +3,7 @@
 <script lang="ts">
   import { getContext } from 'svelte';
   import { ProjectStore, STORE_CONTEXT_KEY } from '$lib/akse/ProjectStore.svelte';
+  import { shapeHalfExtents } from '$lib/akse/resizeSelection';
   import { DEFAULT_COLORS } from '$lib/models';
   import {
     normalizeRadialCount,
@@ -48,33 +49,43 @@
     const newVec = [...single[field]] as [number, number, number];
     newVec[axis] = value;
     if (field === 'size') {
-      // Bevar corner-posisjon (= position[axis] - size[axis]/2) når størrelse endres.
-      // Center forskyves med halve delta, slik at venstre/bunn-kanten holdes fast.
-      const oldSize = single.size[axis];
-      const delta = (value - oldSize) / 2;
+      // Bevar corner-posisjon (= position[a] - half[a]) når størrelse endres.
+      // For urotért figur forskyves bare den endrede aksen; for rotert figur
+      // følger bunnen/hjørnet den faktiske roterte utstrekningen.
+      const oldHalf = shapeHalfExtents(single);
+      const newHalf = shapeHalfExtents({ size: newVec, rotation: single.rotation });
       const newPos = [...single.position] as [number, number, number];
-      newPos[axis] = single.position[axis] + delta;
+      for (let a = 0; a < 3; a++) {
+        if (newHalf[a] !== oldHalf[a]) {
+          newPos[a] = single.position[a] + (newHalf[a] - oldHalf[a]);
+        }
+      }
       store.updateShape(single.id, { size: newVec, position: newPos });
     } else {
       store.updateShape(single.id, { [field]: newVec });
     }
   }
 
-  // Aksefarger (matcher scene-verktøylinjen) + normalisering for rotasjons-sliderne.
-  const ROT_AXIS_COLORS = ['#d33', '#2a7', '#07c'];  // X, Y, Z
+  // Aksefarger (matcher 3D-buepilene i scenen) + normalisering for rotasjons-sliderne.
+  const ROT_AXIS_COLORS = ['#dc2626', '#16a34a', '#2563eb'];  // X (Vipp ↕), Y (Snu), Z (Vipp ↔)
+  const ROT_PANEL_ROWS: { axis: 0 | 1 | 2; labelKey: 'sceneRotateSpin' | 'sceneRotateTiltFront' | 'sceneRotateTiltSide' }[] = [
+    { axis: 1, labelKey: 'sceneRotateSpin' },
+    { axis: 0, labelKey: 'sceneRotateTiltFront' },
+    { axis: 2, labelKey: 'sceneRotateTiltSide' },
+  ];
   function normRot(v: number): number {
     return ((v % 360) + 360) % 360;  // til [0, 360)
   }
 
-  // Hjørne-koordinater = senter - size/2. Brukeren ser hjørnet av figuren, ikke senteret.
+  // Hjørne-koordinater = senter - rotert halv-utstrekning. Brukeren ser hjørnet/bunnen av figuren, ikke senteret.
   function getCorner(axis: 0 | 1 | 2): number {
     if (!single) return 0;
-    return Math.round(single.position[axis] - single.size[axis] / 2);
+    return Math.round(single.position[axis] - shapeHalfExtents(single)[axis]);
   }
 
   function patchCornerPosition(axis: 0 | 1 | 2, cornerValue: number) {
     if (!single) return;
-    const newCenter = cornerValue + single.size[axis] / 2;
+    const newCenter = cornerValue + shapeHalfExtents(single)[axis];
     const newPos = [...single.position] as [number, number, number];
     newPos[axis] = newCenter;
     store.updateShape(single.id, { position: newPos });
@@ -103,17 +114,10 @@
 
   const groupBox = $derived.by<GroupBox | null>(() => {
     if (selected.length < 2) return null;
-    let minX = Infinity, maxX = -Infinity;
-    let minY = Infinity, maxY = -Infinity;
-    let minZ = Infinity, maxZ = -Infinity;
-    for (const s of selected) {
-      minX = Math.min(minX, s.position[0] - s.size[0] / 2);
-      maxX = Math.max(maxX, s.position[0] + s.size[0] / 2);
-      minY = Math.min(minY, s.position[1] - s.size[1] / 2);
-      maxY = Math.max(maxY, s.position[1] + s.size[1] / 2);
-      minZ = Math.min(minZ, s.position[2] - s.size[2] / 2);
-      maxZ = Math.max(maxZ, s.position[2] + s.size[2] / 2);
-    }
+    const b = store.selectionBounds(selected);
+    if (!b) return null;
+    const [minX, minY, minZ] = b.min;
+    const [maxX, maxY, maxZ] = b.max;
     return {
       cx: (minX + maxX) / 2,
       cy: (minY + maxY) / 2,
@@ -128,16 +132,17 @@
   function patchGroupCornerPosition(axis: 0 | 1 | 2, newCorner: number) {
     if (!groupBox) return;
     const oldCorner = axis === 0 ? groupBox.minX : axis === 1 ? groupBox.minY : groupBox.minZ;
-    // Under platen går ikke: storen ville løftet hver figur for seg, og da
-    // skled figurene i gruppen fra hverandre i stedet for å følge hverandre.
+    // Under platen går ikke: flytt hele utvalget samlet, så medlemmene holder sammen.
     if (axis === 2) newCorner = Math.max(0, newCorner);
     const delta = newCorner - oldCorner;
     if (delta === 0) return;
+    const updates = new Map<string, { position: [number, number, number] }>();
     for (const s of selected) {
       const newPos = [...s.position] as [number, number, number];
       newPos[axis] = s.position[axis] + delta;
-      store.updateShape(s.id, { position: newPos });
+      updates.set(s.id, { position: newPos });
     }
+    store.applyRigidTransforms(updates);
   }
 
   // --- Skaler (%) ---
@@ -159,11 +164,12 @@
     if (!factor) return;
     const newSize = single.size.map((v) => Math.max(1, r1(v * factor))) as [number, number, number];
     // Behold senter i X/Y og bunnen i Z, så figuren blir stående der den står
-    const bottom = single.position[2] - single.size[2] / 2;
+    const bottom = single.position[2] - shapeHalfExtents(single)[2];
+    const newHalfZ = shapeHalfExtents({ size: newSize, rotation: single.rotation })[2];
     const newPos: [number, number, number] = [
       single.position[0],
       single.position[1],
-      bottom + newSize[2] / 2,
+      bottom + newHalfZ,
     ];
     store.updateShape(single.id, { size: newSize, position: newPos });
     scalePercent = 100;
@@ -178,11 +184,12 @@
     for (const s of selected) {
       const newSize = s.size.map((v) => Math.max(1, r1(v * factor))) as [number, number, number];
       // Skaler posisjoner om gruppens senter i X/Y og gruppens bunn i Z
-      const bottom = s.position[2] - s.size[2] / 2;
+      const bottom = s.position[2] - shapeHalfExtents(s)[2];
+      const newHalfZ = shapeHalfExtents({ size: newSize, rotation: s.rotation })[2];
       const newPos: [number, number, number] = [
         r1(cx + (s.position[0] - cx) * factor),
         r1(cy + (s.position[1] - cy) * factor),
-        r1(minZ + (bottom - minZ) * factor + newSize[2] / 2),
+        r1(minZ + (bottom - minZ) * factor + newHalfZ),
       ];
       store.updateShape(s.id, { size: newSize, position: newPos });
     }
@@ -190,23 +197,47 @@
     scalePercent = 100;
   }
 
-  // --- Juster-matrise (3×3, sett ovenfra) ---
-  // Rader topp→bunn på skjermen: «Topp» = bak i scenen (+Y), «Bunn» = foran (−Y).
+  // --- Justering per akse (X, Y, Z) ---
+  // Én akse om gangen, så figurene ikke legges oppå hverandre — man kan justere
+  // bare horisontalt (X), bare i dybden (Y), eller bare i høyden (Z).
   type AlignEdge = 'min' | 'mid' | 'max';
-  const ALIGN_MATRIX: { x: AlignEdge; y: AlignEdge; labelKey: keyof AkseTexts }[] = [
-    { x: 'min', y: 'max', labelKey: 'transformAlignTopLeft' },
-    { x: 'mid', y: 'max', labelKey: 'transformAlignTopCenter' },
-    { x: 'max', y: 'max', labelKey: 'transformAlignTopRight' },
-    { x: 'min', y: 'mid', labelKey: 'transformAlignMiddleLeft' },
-    { x: 'mid', y: 'mid', labelKey: 'transformAlignMiddleCenter' },
-    { x: 'max', y: 'mid', labelKey: 'transformAlignMiddleRight' },
-    { x: 'min', y: 'min', labelKey: 'transformAlignBottomLeft' },
-    { x: 'mid', y: 'min', labelKey: 'transformAlignBottomCenter' },
-    { x: 'max', y: 'min', labelKey: 'transformAlignBottomRight' },
+  const ALIGN_ROWS: {
+    axis: 0 | 1 | 2;
+    label: string;
+    orientation: 'h' | 'v';
+    buttons: { edge: AlignEdge; icon: 'start' | 'mid' | 'end'; labelKey: keyof AkseTexts }[];
+  }[] = [
+    {
+      axis: 0,
+      label: 'X',
+      orientation: 'h',
+      buttons: [
+        { edge: 'min', icon: 'start', labelKey: 'transformAlignXMin' },
+        { edge: 'mid', icon: 'mid',   labelKey: 'transformAlignXMid' },
+        { edge: 'max', icon: 'end',   labelKey: 'transformAlignXMax' },
+      ],
+    },
+    {
+      axis: 1,
+      label: 'Y',
+      orientation: 'v',
+      buttons: [
+        { edge: 'max', icon: 'start', labelKey: 'transformAlignYMax' },
+        { edge: 'mid', icon: 'mid',   labelKey: 'transformAlignYMid' },
+        { edge: 'min', icon: 'end',   labelKey: 'transformAlignYMin' },
+      ],
+    },
+    {
+      axis: 2,
+      label: 'Z',
+      orientation: 'v',
+      buttons: [
+        { edge: 'max', icon: 'start', labelKey: 'transformAlignZMax' },
+        { edge: 'mid', icon: 'mid',   labelKey: 'transformAlignZMid' },
+        { edge: 'min', icon: 'end',   labelKey: 'transformAlignZMin' },
+      ],
+    },
   ];
-  // Prikk-posisjon i ikonet (SVG viewBox 0–20): venstre/topp=6, midt=10, høyre/bunn=14
-  const dotPos = (edge: AlignEdge, invert = false): number =>
-    edge === 'mid' ? 10 : (edge === 'min') !== invert ? 6 : 14;
 
   // --- Live skalering via slider ---
   // Sliderens prosent regnes alltid relativt til størrelsen ved drag-start
@@ -235,17 +266,18 @@
       const base = liveBase.get(s.id);
       if (!base) continue;
       const newSize = base.size.map((v) => Math.max(1, r1(v * factor))) as [number, number, number];
-      const bottom = base.position[2] - base.size[2] / 2;
+      const bottom = base.position[2] - shapeHalfExtents({ size: base.size, rotation: s.rotation })[2];
+      const newHalfZ = shapeHalfExtents({ size: newSize, rotation: s.rotation })[2];
       let newPos: [number, number, number];
       if (liveGroupBase) {
         const { cx, cy, minZ } = liveGroupBase;
         newPos = [
           r1(cx + (base.position[0] - cx) * factor),
           r1(cy + (base.position[1] - cy) * factor),
-          r1(minZ + (bottom - minZ) * factor + newSize[2] / 2),
+          r1(minZ + (bottom - minZ) * factor + newHalfZ),
         ];
       } else {
-        newPos = [base.position[0], base.position[1], bottom + newSize[2] / 2];
+        newPos = [base.position[0], base.position[1], bottom + newHalfZ];
       }
       store.updateShape(s.id, { size: newSize, position: newPos });
     }
@@ -374,20 +406,21 @@
         {/each}
       </div>
       <div class="rot-sliders">
-        {#each ['X', 'Y', 'Z'] as axis, i}
+        {#each ROT_PANEL_ROWS as row (row.axis)}
+          {@const label = config.texts[row.labelKey]}
           <div class="rot-slider-row">
-            <span class="rot-axis" style:color={ROT_AXIS_COLORS[i]}>{axis}</span>
+            <span class="rot-axis-label" style:color={ROT_AXIS_COLORS[row.axis]}>{label}</span>
             <input
               type="range"
               min="0"
               max="360"
               step={store.rotateSnapDeg}
-              style:accent-color={ROT_AXIS_COLORS[i]}
-              value={normRot(single.rotation[i])}
-              oninput={(e) => patch('rotation', i as 0|1|2, Number(e.currentTarget.value))}
+              style:accent-color={ROT_AXIS_COLORS[row.axis]}
+              value={normRot(single.rotation[row.axis])}
+              oninput={(e) => patch('rotation', row.axis, Number(e.currentTarget.value))}
               onfocus={() => store.beginTransaction()}
               onblur={() => store.endTransaction()}
-              aria-label={interpolate(config.texts.transformRotateAxis, { axis })}
+              aria-label={interpolate(config.texts.transformRotateAxis, { axis: label })}
             />
             <input
               type="number"
@@ -395,9 +428,9 @@
               min="0"
               max="360"
               step="1"
-              value={Math.round(normRot(single.rotation[i]))}
-              oninput={(e) => patch('rotation', i as 0|1|2, Number(e.currentTarget.value))}
-              aria-label={interpolate(config.texts.transformRotationAxisDegrees, { axis })}
+              value={Math.round(normRot(single.rotation[row.axis]))}
+              oninput={(e) => patch('rotation', row.axis, Number(e.currentTarget.value))}
+              aria-label={interpolate(config.texts.transformRotationAxisDegrees, { axis: label })}
             />
             <span class="rot-unit">°</span>
           </div>
@@ -604,29 +637,59 @@
 
     <div class="prop-section">
       <h4 class="property-label">{config.texts.transformAlignLabel}</h4>
-      <div class="align-matrix" role="group" aria-label={config.texts.transformAlignGroup}>
-        {#each ALIGN_MATRIX as cell (cell.labelKey)}
-          <button
-            type="button"
-            class="matrix-btn"
-            disabled={store.readOnly}
-            onclick={() => store.alignSelectedXY(cell.x, cell.y)}
-            onmouseenter={() => store.previewAlignXY(cell.x, cell.y)}
-            onmouseleave={() => store.clearAlignPreview()}
-            onfocus={() => store.previewAlignXY(cell.x, cell.y)}
-            onblur={() => store.clearAlignPreview()}
-            title={config.texts[cell.labelKey]}
-            aria-label={config.texts[cell.labelKey]}
-          >
-            <svg viewBox="0 0 20 20" aria-hidden="true">
-              <rect x="2" y="2" width="16" height="16" rx="2"
-                    fill="none" stroke="currentColor" stroke-width="1.2" opacity="0.4" />
-              {#if cell.x !== 'mid' || cell.y !== 'mid'}
-                <circle cx="10" cy="10" r="1.2" fill="currentColor" opacity="0.3" />
-              {/if}
-              <circle cx={dotPos(cell.x)} cy={dotPos(cell.y, true)} r="2.6" fill="currentColor" />
-            </svg>
-          </button>
+      <div class="align-axes" role="group" aria-label={config.texts.transformAlignGroup}>
+        {#each ALIGN_ROWS as row (row.axis)}
+          <div class="align-axis-row">
+            <span class="rot-axis" style:color={ROT_AXIS_COLORS[row.axis]}>{row.label}</span>
+            <div class="align-axis-btns">
+              {#each row.buttons as btn (btn.labelKey)}
+                <button
+                  type="button"
+                  class="matrix-btn"
+                  disabled={store.readOnly}
+                  onclick={() => store.alignSelected(row.axis, btn.edge)}
+                  onmouseenter={() => store.previewAlign(row.axis, btn.edge)}
+                  onmouseleave={() => store.clearAlignPreview()}
+                  onfocus={() => store.previewAlign(row.axis, btn.edge)}
+                  onblur={() => store.clearAlignPreview()}
+                  title={config.texts[btn.labelKey]}
+                  aria-label={config.texts[btn.labelKey]}
+                >
+                  <svg viewBox="0 0 20 20" aria-hidden="true">
+                    {#if row.orientation === 'h'}
+                      {#if btn.icon === 'start'}
+                        <line x1="3" y1="2" x2="3" y2="18" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+                        <rect x="5.5" y="4" width="11.5" height="4.5" rx="1" fill="currentColor" />
+                        <rect x="5.5" y="11.5" width="7.5" height="4.5" rx="1" fill="currentColor" opacity="0.65" />
+                      {:else if btn.icon === 'mid'}
+                        <line x1="10" y1="2" x2="10" y2="18" stroke="currentColor" stroke-width="1.4" stroke-dasharray="2 1.5" stroke-linecap="round" />
+                        <rect x="4" y="4" width="12" height="4.5" rx="1" fill="currentColor" />
+                        <rect x="6" y="11.5" width="8" height="4.5" rx="1" fill="currentColor" opacity="0.65" />
+                      {:else}
+                        <line x1="17" y1="2" x2="17" y2="18" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+                        <rect x="3" y="4" width="11.5" height="4.5" rx="1" fill="currentColor" />
+                        <rect x="7" y="11.5" width="7.5" height="4.5" rx="1" fill="currentColor" opacity="0.65" />
+                      {/if}
+                    {:else}
+                      {#if btn.icon === 'start'}
+                        <line x1="2" y1="3" x2="18" y2="3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+                        <rect x="4" y="5.5" width="4.5" height="11.5" rx="1" fill="currentColor" />
+                        <rect x="11.5" y="5.5" width="4.5" height="7.5" rx="1" fill="currentColor" opacity="0.65" />
+                      {:else if btn.icon === 'mid'}
+                        <line x1="2" y1="10" x2="18" y2="10" stroke="currentColor" stroke-width="1.4" stroke-dasharray="2 1.5" stroke-linecap="round" />
+                        <rect x="4" y="4" width="4.5" height="12" rx="1" fill="currentColor" />
+                        <rect x="11.5" y="6" width="4.5" height="8" rx="1" fill="currentColor" opacity="0.65" />
+                      {:else}
+                        <line x1="2" y1="17" x2="18" y2="17" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+                        <rect x="4" y="3" width="4.5" height="11.5" rx="1" fill="currentColor" />
+                        <rect x="11.5" y="7" width="4.5" height="7.5" rx="1" fill="currentColor" opacity="0.65" />
+                      {/if}
+                    {/if}
+                  </svg>
+                </button>
+              {/each}
+            </div>
+          </div>
         {/each}
       </div>
       {#if selected.length >= 3}
@@ -878,11 +941,26 @@
   .step-btn:hover { filter: brightness(1.1); }
   .step-btn:active { transform: scale(0.92); }
 
-  .align-matrix {
+  .align-axes {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .align-axis-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .align-axis-row .rot-axis {
+    width: 12px;
+    font-weight: 700;
+    font-size: 0.8rem;
+    text-align: center;
+  }
+  .align-axis-btns {
     display: grid;
     grid-template-columns: repeat(3, 34px);
     gap: 4px;
-    justify-content: start;
   }
   .matrix-btn {
     width: 34px;
@@ -1117,11 +1195,12 @@
     align-items: center;
     gap: 8px;
   }
-  .rot-slider-row .rot-axis {
-    width: 12px;
+  .rot-slider-row .rot-axis-label {
+    width: 44px;
+    flex-shrink: 0;
     font-weight: 700;
-    font-size: 0.8rem;
-    text-align: center;
+    font-size: 0.74rem;
+    white-space: nowrap;
   }
   .rot-slider-row input[type='range'] {
     flex: 1;

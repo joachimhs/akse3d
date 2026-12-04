@@ -22,12 +22,69 @@
   let showOpenModal = $state(false);
   let showSaveModal = $state(false);
   let showNewProjectModal = $state(false);
+  let showStlMenu = $state(false);
+  let stlButtonEl = $state<HTMLButtonElement | null>(null);
+  let stlDropdownEl = $state<HTMLDivElement | null>(null);
+  let stlMenuPos = $state({ top: 0, left: 0 });
 
-  function handleExportSTL() {
-    // Gjenbruk den delte motoren: compile() blir cache-treff på geometri som
-    // SceneCanvas allerede har kompilert, så eksporten er rask. Motoren disposes
-    // IKKE her — den eies av Akse.svelte og deles med scenen.
-    const compiled = csgEngine.compile(store.project.shapes);
+  function toggleStlMenu() {
+    if (showStlMenu) {
+      showStlMenu = false;
+      return;
+    }
+    if (stlButtonEl) {
+      const rect = stlButtonEl.getBoundingClientRect();
+      stlMenuPos = { top: Math.round(rect.bottom + 6), left: Math.round(rect.left) };
+    }
+    showStlMenu = true;
+  }
+
+  // Antall valgte objekter (grupperte figurer teller som ett objekt).
+  let selectedObjectCount = $derived.by(() => {
+    const groups = new Set<string>();
+    let count = 0;
+    for (const s of store.selectedShapes()) {
+      if (s.groupId) {
+        if (!groups.has(s.groupId)) {
+          groups.add(s.groupId);
+          count++;
+        }
+      } else {
+        count++;
+      }
+    }
+    return count;
+  });
+
+  let exportSelectedLabel = $derived(
+    selectedObjectCount > 1
+      ? config.texts.topbarExportStlSelectedMany
+      : config.texts.topbarExportStlSelectedOne,
+  );
+
+  function handleWindowPointerDown(e: PointerEvent) {
+    if (!showStlMenu) return;
+    const target = e.target as Node;
+    if (stlButtonEl?.contains(target) || stlDropdownEl?.contains(target)) return;
+    showStlMenu = false;
+  }
+
+  function handleWindowKeyDown(e: KeyboardEvent) {
+    if (showStlMenu && e.key === 'Escape') {
+      showStlMenu = false;
+    }
+  }
+
+  function handleExportSTL(scope: 'all' | 'selected') {
+    showStlMenu = false;
+    // Gjenbruk den delte motoren: compile() på hele prosjektet gir cache-treff
+    // uten å kaste ut mesher som SceneCanvas fortsatt viser. Ved «valgt(e)»
+    // filtrerer vi bare på de kompilerte meshene som tilhører utvalget.
+    const allCompiled = csgEngine.compile(store.project.shapes);
+    const compiled =
+      scope === 'selected'
+        ? allCompiled.filter((c) => c.shapeIds.some((id) => store.selectedIds.has(id)))
+        : allCompiled;
     const validation = validateForExport(compiled, store.project.workplaneSize);
 
     if (!validation.ok) {
@@ -76,6 +133,12 @@
   // Reactive flag for dirty state on save button
   let isDirty = $derived(store.hasUnsavedChanges());
 </script>
+
+<svelte:window
+  onpointerdown={handleWindowPointerDown}
+  onkeydown={handleWindowKeyDown}
+  onresize={() => (showStlMenu = false)}
+/>
 
 <div class="toolbar-container">
 <div class="toolbar">
@@ -209,14 +272,18 @@
 
   <div class="tool-group">
     <button
+      bind:this={stlButtonEl}
       type="button"
       class="tool-button stl-button"
-      onclick={handleExportSTL}
+      onclick={toggleStlMenu}
       title={config.texts.topbarExportStlTitle}
       aria-label={config.texts.topbarExportStl}
+      aria-haspopup="menu"
+      aria-expanded={showStlMenu}
     >
       <i class="fa-solid fa-cube"></i>
       <span class="stl-label">STL</span>
+      <i class="fa-solid fa-chevron-down stl-caret" aria-hidden="true"></i>
     </button>
   </div>
 
@@ -250,6 +317,40 @@
   {/if}
 </div>
 </div>
+
+{#if showStlMenu}
+  <!-- Utenfor .toolbar-container og med position: fixed, slik at menyen ikke
+       klippes av .topbar-slot { overflow: hidden } eller container-query-containment. -->
+  <div
+    bind:this={stlDropdownEl}
+    class="stl-dropdown"
+    role="menu"
+    aria-label={config.texts.topbarExportStl}
+    style:top="{stlMenuPos.top}px"
+    style:left="{stlMenuPos.left}px"
+  >
+    <button
+      type="button"
+      class="stl-menu-item"
+      role="menuitem"
+      disabled={store.project.shapes.length === 0}
+      onclick={() => handleExportSTL('all')}
+    >
+      <i class="fa-solid fa-border-all" aria-hidden="true"></i>
+      <span>{config.texts.topbarExportStlAll}</span>
+    </button>
+    <button
+      type="button"
+      class="stl-menu-item"
+      role="menuitem"
+      disabled={selectedObjectCount === 0}
+      onclick={() => handleExportSTL('selected')}
+    >
+      <i class="fa-solid fa-object-group" aria-hidden="true"></i>
+      <span>{exportSelectedLabel}</span>
+    </button>
+  </div>
+{/if}
 
 {#if showOpenModal}
   <AkseOpenProjectModal onClose={() => (showOpenModal = false)} />
@@ -435,6 +536,57 @@
   .stl-label {
     font-size: 0.75rem;
     letter-spacing: 0.05em;
+  }
+  .stl-caret {
+    font-size: 0.62rem;
+    opacity: 0.9;
+  }
+  .stl-dropdown {
+    position: fixed;
+    min-width: 220px;
+    background: var(--card-bg, #fff);
+    border: 1px solid var(--border-color, #e2e8f0);
+    border-radius: var(--akse-radius-md, 10px);
+    box-shadow: 0 10px 25px rgba(15, 23, 42, 0.14);
+    padding: 4px;
+    z-index: 1000;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .stl-menu-item {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    width: 100%;
+    padding: 0.5rem 0.65rem;
+    border: none;
+    border-radius: var(--akse-radius-sm, 7px);
+    background: transparent;
+    color: var(--text-primary, #1e293b);
+    font-size: 0.82rem;
+    font-weight: 500;
+    font-family: inherit;
+    text-align: left;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background 0.12s, color 0.12s;
+  }
+  .stl-menu-item i {
+    width: 14px;
+    text-align: center;
+    opacity: 0.75;
+  }
+  .stl-menu-item:hover:not(:disabled) {
+    background: var(--akse-tint, var(--primary-light-bg, #eff6ff));
+    color: var(--primary-color, #2563eb);
+  }
+  .stl-menu-item:hover:not(:disabled) i {
+    opacity: 1;
+  }
+  .stl-menu-item:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
   }
 
   .theme-button {

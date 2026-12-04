@@ -38,6 +38,9 @@ export interface AkseTexts {
   topbarDuplicate: string;
   topbarExportStlTitle: string;
   topbarExportStl: string;
+  topbarExportStlAll: string;
+  topbarExportStlSelectedOne: string;
+  topbarExportStlSelectedMany: string;
   topbarThemeToLight: string;
   topbarThemeToDark: string;
   topbarThemeToggle: string;
@@ -131,6 +134,15 @@ export interface AkseTexts {
   transformAlignBottomLeft: string;
   transformAlignBottomCenter: string;
   transformAlignBottomRight: string;
+  transformAlignXMin: string;
+  transformAlignXMid: string;
+  transformAlignXMax: string;
+  transformAlignYMin: string;
+  transformAlignYMid: string;
+  transformAlignYMax: string;
+  transformAlignZMin: string;
+  transformAlignZMid: string;
+  transformAlignZMax: string;
   transformDistributeLabel: string;
   transformDistributeWidthTooltip: string;
   transformDistributeWidth: string;
@@ -233,6 +245,9 @@ export interface AkseTexts {
   plantegningUngroupTooltip: string;
   plantegningUngroupDisabledTooltip: string;
   plantegningUngroup: string;
+  plantegningDuplicateTooltip: string;
+  plantegningDuplicateDisabledTooltip: string;
+  plantegningDuplicate: string;
   plantegningMultiSelectActive: string;
   plantegningMultiSelect: string;
   plantegningPropertiesPanel: string;
@@ -310,6 +325,14 @@ export interface AkseTexts {
   sceneRotateFigure: string;          // aria-label på slider: '{axis}'
   sceneRotateCWTooltip: string;       // title CW-knapp: '{axis}' og '{deg}'
   sceneRotateCW: string;              // aria-label CW-knapp
+  sceneRotateMode: string;
+  sceneRotateModeTip: string;
+  sceneRotateSpin: string;
+  sceneRotateTiltFront: string;
+  sceneRotateTiltSide: string;
+  sceneRotateReset: string;
+  sceneRotateResetTip: string;
+  sceneRotateQuarterTip: string;      // '{deg}'
   sceneCompiling: string;             // tekst i kompilerings-overlay
 
   // ── WebGL mangler (SceneCanvas + 3D-forhåndsvisningene) ──────────────────
@@ -476,6 +499,9 @@ export const NB_TEXTS: AkseTexts = {
   topbarDuplicate: 'Klon og kopier',
   topbarExportStlTitle: 'Eksporter STL (for 3D-printing)',
   topbarExportStl: 'Eksporter STL',
+  topbarExportStlAll: 'Eksporter hele arbeidsflaten',
+  topbarExportStlSelectedOne: 'Eksporter valgt figur',
+  topbarExportStlSelectedMany: 'Eksporter valgte figurer',
   topbarThemeToLight: 'Bytt til lys bakgrunn',
   topbarThemeToDark: 'Bytt til mørk bakgrunn',
   topbarThemeToggle: 'Bytt bakgrunn i hovedområdet',
@@ -565,6 +591,15 @@ export const NB_TEXTS: AkseTexts = {
   transformAlignBottomLeft: 'Bunn venstre',
   transformAlignBottomCenter: 'Bunn midt',
   transformAlignBottomRight: 'Bunn høyre',
+  transformAlignXMin: 'Venstre-juster (X)',
+  transformAlignXMid: 'Sentrer horisontalt (X)',
+  transformAlignXMax: 'Høyre-juster (X)',
+  transformAlignYMin: 'Juster foran (Y)',
+  transformAlignYMid: 'Sentrer i dybden (Y)',
+  transformAlignYMax: 'Juster bak (Y)',
+  transformAlignZMin: 'Bunn-juster (Z)',
+  transformAlignZMid: 'Sentrer vertikalt (Z)',
+  transformAlignZMax: 'Topp-juster (Z)',
   transformDistributeLabel: 'Fordel jevnt',
   transformDistributeWidthTooltip: 'Lik avstand mellom figurene i bredden',
   transformDistributeWidth: 'I bredden',
@@ -657,6 +692,9 @@ export const NB_TEXTS: AkseTexts = {
   plantegningUngroupTooltip: 'Fjern gruppe fra valgte figurer',
   plantegningUngroupDisabledTooltip: 'Ingen valgte figurer er gruppert',
   plantegningUngroup: 'Avgrupper',
+  plantegningDuplicateTooltip: 'Dupliser valgte figurer (Ctrl+D)',
+  plantegningDuplicateDisabledTooltip: 'Velg en figur først',
+  plantegningDuplicate: 'Dupliser',
   plantegningMultiSelectActive: '✓ Velger flere',
   plantegningMultiSelect: 'Velg flere',
   plantegningPropertiesPanel: 'Egenskaper',
@@ -730,6 +768,14 @@ export const NB_TEXTS: AkseTexts = {
   sceneRotateFigure: 'Roter valgt figur rundt {axis}-aksen',
   sceneRotateCWTooltip: 'Roter med klokka rundt {axis} ({deg}°)',
   sceneRotateCW: 'Roter med klokka',
+  sceneRotateMode: 'Roter',
+  sceneRotateModeTip: 'Roter figuren — dra i buepilene rundt figuren (R)',
+  sceneRotateSpin: 'Snu',
+  sceneRotateTiltFront: 'Vipp ↕',
+  sceneRotateTiltSide: 'Vipp ↔',
+  sceneRotateReset: 'Nullstill',
+  sceneRotateResetTip: 'Still rotasjonen tilbake til 0°',
+  sceneRotateQuarterTip: 'Roter {deg}°',
   sceneCompiling: 'Kombinerer figurer…',
 
   webglUnavailableTitle: '3D-visningen kan ikke starte',
@@ -884,6 +930,9 @@ export const EN_TEXTS: AkseTexts = {
   topbarDuplicate: 'Clone and copy',
   topbarExportStlTitle: 'Export STL (for 3D printing)',
   topbarExportStl: 'Export STL',
+  topbarExportStlAll: 'Export entire workplane',
+  topbarExportStlSelectedOne: 'Export selected shape',
+  topbarExportStlSelectedMany: 'Export selected shapes',
   topbarThemeToLight: 'Switch to light background',
   topbarThemeToDark: 'Switch to dark background',
   topbarThemeToggle: 'Toggle background in the main area',
@@ -973,6 +1022,15 @@ export const EN_TEXTS: AkseTexts = {
   transformAlignBottomLeft: 'Bottom left',
   transformAlignBottomCenter: 'Bottom center',
   transformAlignBottomRight: 'Bottom right',
+  transformAlignXMin: 'Align left (X)',
+  transformAlignXMid: 'Center horizontally (X)',
+  transformAlignXMax: 'Align right (X)',
+  transformAlignYMin: 'Align front (Y)',
+  transformAlignYMid: 'Center in depth (Y)',
+  transformAlignYMax: 'Align back (Y)',
+  transformAlignZMin: 'Align bottom (Z)',
+  transformAlignZMid: 'Center vertically (Z)',
+  transformAlignZMax: 'Align top (Z)',
   transformDistributeLabel: 'Distribute evenly',
   transformDistributeWidthTooltip: 'Equal spacing between shapes across the width',
   transformDistributeWidth: 'Across width',
@@ -1065,6 +1123,9 @@ export const EN_TEXTS: AkseTexts = {
   plantegningUngroupTooltip: 'Remove group from selected figures',
   plantegningUngroupDisabledTooltip: 'No selected figures are grouped',
   plantegningUngroup: 'Ungroup',
+  plantegningDuplicateTooltip: 'Duplicate selected figures (Ctrl+D)',
+  plantegningDuplicateDisabledTooltip: 'Select a figure first',
+  plantegningDuplicate: 'Duplicate',
   plantegningMultiSelectActive: '✓ Selecting multiple',
   plantegningMultiSelect: 'Select multiple',
   plantegningPropertiesPanel: 'Properties',
@@ -1138,6 +1199,14 @@ export const EN_TEXTS: AkseTexts = {
   sceneRotateFigure: 'Rotate the selected shape around the {axis} axis',
   sceneRotateCWTooltip: 'Rotate clockwise around {axis} ({deg}°)',
   sceneRotateCW: 'Rotate clockwise',
+  sceneRotateMode: 'Rotate',
+  sceneRotateModeTip: 'Rotate the shape — drag the curved arrows around it (R)',
+  sceneRotateSpin: 'Turn',
+  sceneRotateTiltFront: 'Tilt ↕',
+  sceneRotateTiltSide: 'Tilt ↔',
+  sceneRotateReset: 'Reset',
+  sceneRotateResetTip: 'Reset rotation back to 0°',
+  sceneRotateQuarterTip: 'Rotate {deg}°',
   sceneCompiling: 'Combining shapes…',
 
   webglUnavailableTitle: 'The 3D view cannot start',

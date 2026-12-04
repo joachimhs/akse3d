@@ -5,6 +5,7 @@
 import type { AkseProject, Shape, ShapeKind } from '$lib/models';
 import { blankProject, DEFAULT_COLORS, DEFAULT_WORKPLANE } from '$lib/models';
 import { defaultsForKind } from './shapes';
+import { shapeHalfExtents } from './resizeSelection';
 import type { SketchData } from './plantegning/sketchTypes';
 import { DEFAULT_EXTRUDE_HEIGHT_MM } from './plantegning/sketchTypes';
 import { computeSketchBbox } from './plantegning/sketchExtrude';
@@ -58,6 +59,54 @@ export class ProjectStore {
   // Hurtigtast-panelet. Åpnes fra knappen i scenen og av ?-tasten; ligger her
   // fordi knappen står i SceneCanvas mens modalen rendres av Akse.svelte.
   shortcutsOpen = $state(false);
+
+  // Sann bounding-boks i bruker-rom for kompilerte CSG-grupper (særlig viktig
+  // når et hull kutter bort bunnen av en figur — da er den virkelige bunnen
+  // høyere enn de rå medlemsboksene). Oppdateres av SceneCanvas etter CSG-bygg;
+  // ikke en del av prosjekt-state eller angre-historikk.
+  compiledGroupBounds = $state<Map<string, { min: [number, number, number]; max: [number, number, number] }>>(new Map());
+
+  setCompiledGroupBounds(
+    bounds: Map<string, { min: [number, number, number]; max: [number, number, number] }>,
+  ): void {
+    this.compiledGroupBounds = bounds;
+  }
+
+  /**
+   * Samlet bounding-boks for `shapes` i bruker-rom. For grupper som har en
+   * kompilert CSG-boks (f.eks. figur der et hull har kuttet bort bunnen) brukes
+   * den sanne boksen i stedet for rå medlemsbokser.
+   */
+  selectionBounds(
+    shapes: Shape[],
+  ): { min: [number, number, number]; max: [number, number, number] } | null {
+    if (shapes.length === 0) return null;
+    const min: [number, number, number] = [Infinity, Infinity, Infinity];
+    const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+    const seenGroups = new Set<string>();
+    for (const s of shapes) {
+      if (s.groupId) {
+        const gb = this.compiledGroupBounds.get(s.groupId);
+        if (gb) {
+          if (!seenGroups.has(s.groupId)) {
+            seenGroups.add(s.groupId);
+            for (let a = 0; a < 3; a++) {
+              min[a] = Math.min(min[a], gb.min[a]);
+              max[a] = Math.max(max[a], gb.max[a]);
+            }
+          }
+          continue;
+        }
+      }
+      const half = shapeHalfExtents(s);
+      for (let a = 0; a < 3; a++) {
+        min[a] = Math.min(min[a], s.position[a] - half[a]);
+        max[a] = Math.max(max[a], s.position[a] + half[a]);
+      }
+    }
+    if (!Number.isFinite(min[0])) return null;
+    return { min, max };
+  }
 
   // Persistens-porten host injiserer. ProjectStore kjenner ingen konkret backend.
   private storage?: AkseStoragePort;
@@ -211,8 +260,9 @@ export class ProjectStore {
     if (this.readOnly) throw new Error('read-only');
     this.snapshot();
     const bbox = computeSketchBbox(data);
-    const drawnW = Math.max(10, bbox.width);
-    const drawnD = Math.max(10, bbox.height);
+    const r2 = (v: number) => Math.round(v * 100) / 100;
+    const drawnW = Math.max(0.1, r2(bbox.width));
+    const drawnD = Math.max(0.1, r2(bbox.height));
     const extrudeHeight = data.extrudeHeight || DEFAULT_EXTRUDE_HEIGHT_MM;
     const size: [number, number, number] = [drawnW, drawnD, extrudeHeight];
     const position: [number, number, number] = [0, 0, extrudeHeight / 2];
@@ -307,24 +357,26 @@ export class ProjectStore {
     if (this.readOnly) return;
     this.snapshot();
     const bbox = computeSketchBbox(data);
-    const drawnW = Math.max(10, bbox.width);
-    const drawnD = Math.max(10, bbox.height);
+    const r2 = (v: number) => Math.round(v * 100) / 100;
+    const drawnW = Math.max(0.1, r2(bbox.width));
+    const drawnD = Math.max(0.1, r2(bbox.height));
     this.project = {
       ...this.project,
       shapes: this.project.shapes.map((s) => {
         if (s.id !== id) return s;
         // size[0]=width, size[1]=depth, size[2]=height (samme konvensjon som scribble)
         const newSize: [number, number, number] = [drawnW, drawnD, data.extrudeHeight];
-        // position[2] er SENTER, så en ny høyde må flytte senteret — ellers blir
-        // figuren stående og sveve (10mm → 2mm ga bunn på z=4). Vi holder bunnen
-        // der den var; står den på platen, blir den stående på platen.
-        const bunn = s.position[2] - s.size[2] / 2;
+        // position[2] er SENTER, så en ny høyde (eller dybde for en rotert figur)
+        // må flytte senteret — ellers blir figuren stående og sveve eller gå under platen.
+        // Vi holder bunnen der den var; står den på platen, blir den stående på platen.
+        const bunn = s.position[2] - shapeHalfExtents(s)[2];
+        const updated = { ...s, sketchData: data, size: newSize };
         const newPosition: [number, number, number] = [
           s.position[0],
           s.position[1],
-          bunn + newSize[2] / 2,
+          bunn + shapeHalfExtents(updated)[2],
         ];
-        return clampToGround({ ...s, sketchData: data, size: newSize, position: newPosition });
+        return clampToGround({ ...updated, position: newPosition });
       }),
     };
   }
@@ -332,10 +384,11 @@ export class ProjectStore {
   updateShape(id: string, patch: Partial<Shape>): void {
     if (this.readOnly) return;
     this.snapshot();
+    const all = this.project.shapes;
     this.project = {
       ...this.project,
-      shapes: this.project.shapes.map((s) =>
-        s.id === id ? clampToGround(syncSketchHeight({ ...s, ...patch })) : s,
+      shapes: all.map((s) =>
+        s.id === id ? applyShapePatch(s, patch, all) : s,
       ),
     };
   }
@@ -344,12 +397,67 @@ export class ProjectStore {
     if (this.readOnly) return;
     this.snapshot();
     const idSet = new Set(ids);
+    const all = this.project.shapes;
     this.project = {
       ...this.project,
-      shapes: this.project.shapes.map((s) =>
-        idSet.has(s.id) ? clampToGround(syncSketchHeight({ ...s, ...patch })) : s,
+      shapes: all.map((s) =>
+        idSet.has(s.id) ? applyShapePatch(s, patch, all) : s,
       ),
     };
+  }
+
+  /**
+   * Oppdater posisjon (og eventuelt rotasjon) på flere figurer samtidig som ett
+   * samlet angre-steg, uten at enkeltfigurer i en gruppe klampes hver for seg
+   * og glir fra hverandre. Grupper uten hull klampes samlet mot Z ≥ 0; grupper
+   * med hull kan ha medlemmer under Z = 0 slik at det utskårne resultatet kan
+   * hvile på platen.
+   */
+  applyRigidTransforms(
+    updates: Map<string, { position: [number, number, number]; rotation?: [number, number, number] }>,
+  ): void {
+    if (this.readOnly || updates.size === 0) return;
+    this.snapshot();
+    const nextShapes = this.project.shapes.map((s) => {
+      const u = updates.get(s.id);
+      if (!u) return s;
+      return {
+        ...s,
+        position: u.position,
+        ...(u.rotation ? { rotation: u.rotation } : {}),
+      };
+    });
+
+    // Klamp ugrupperte figurer enkeltvis og grupper uten hull samlet.
+    const groupLift = new Map<string, number>();
+    const groupHasHole = new Set<string>();
+    for (const s of nextShapes) {
+      if (s.groupId && s.mode === 'hole') groupHasHole.add(s.groupId);
+    }
+    for (const s of nextShapes) {
+      if (!updates.has(s.id)) continue;
+      if (s.groupId) {
+        if (groupHasHole.has(s.groupId)) continue;
+        const bottom = s.position[2] - shapeHalfExtents(s)[2];
+        if (bottom < 0) {
+          groupLift.set(s.groupId, Math.max(groupLift.get(s.groupId) ?? 0, -bottom));
+        }
+      }
+    }
+
+    const clamped = nextShapes.map((s) => {
+      if (!updates.has(s.id)) return s;
+      if (s.groupId) {
+        const lift = groupLift.get(s.groupId);
+        if (lift) {
+          return { ...s, position: [s.position[0], s.position[1], s.position[2] + lift] as [number, number, number] };
+        }
+        return s;
+      }
+      return clampToGround(s);
+    });
+
+    this.project = { ...this.project, shapes: clamped };
   }
 
   deleteShapes(ids: string[]): void {
@@ -407,6 +515,7 @@ export class ProjectStore {
         s.position[2] + step[2],
       ] as [number, number, number],
       groupId: null,  // duplikater er alltid ugrupperte
+      groupPath: undefined,
     }));
     this.project = {
       ...this.project,
@@ -449,8 +558,9 @@ export class ProjectStore {
     // halvveis under platen.
     let minZ = Infinity, maxZ = -Infinity;
     for (const s of selected) {
-      minZ = Math.min(minZ, s.position[2] - s.size[2] / 2);
-      maxZ = Math.max(maxZ, s.position[2] + s.size[2] / 2);
+      const halfZ = shapeHalfExtents(s)[2];
+      minZ = Math.min(minZ, s.position[2] - halfZ);
+      maxZ = Math.max(maxZ, s.position[2] + halfZ);
     }
     const pivot: [number, number, number] = [0, 0, (minZ + maxZ) / 2];
 
@@ -467,11 +577,16 @@ export class ProjectStore {
     for (const p of placements) {
       const src = kilde.get(p.sourceId);
       if (!src) continue;
+      const srcPath = effectiveGroupPath(src);
       let groupId: string | null = null;
-      if (src.groupId) {
-        const nøkkel = `${p.copyIndex}:${src.groupId}`;
-        if (!gruppeForKopi.has(nøkkel)) gruppeForKopi.set(nøkkel, crypto.randomUUID());
-        groupId = gruppeForKopi.get(nøkkel)!;
+      let groupPath: string[] | undefined = undefined;
+      if (srcPath.length > 0) {
+        groupPath = srcPath.map((gid) => {
+          const nøkkel = `${p.copyIndex}:${gid}`;
+          if (!gruppeForKopi.has(nøkkel)) gruppeForKopi.set(nøkkel, crypto.randomUUID());
+          return gruppeForKopi.get(nøkkel)!;
+        });
+        groupId = groupPath[0];
       }
       nye.push({
         ...src,
@@ -479,6 +594,7 @@ export class ProjectStore {
         position: p.position,
         rotation: p.rotation,
         groupId,
+        groupPath,
       });
     }
     if (nye.length === 0) return;
@@ -507,7 +623,7 @@ export class ProjectStore {
 
     this.snapshot();
 
-    const toppZ = target.position[2] + target.size[2] / 2;
+    const toppZ = target.position[2] + shapeHalfExtents(target)[2];
     // Litt smalere enn figuren, så det alltid er gods igjen rundt teksten.
     const bredde = Math.max(8, Math.round(target.size[0] * 0.8));
     // Grovt anslag på høyden. Den brukes bare til etikettene — selve geometrien
@@ -516,6 +632,8 @@ export class ProjectStore {
     const dybde = TEXT_RELIEF_MM;
 
     const gravert = relief === 'engraved';
+    const nyGruppe = crypto.randomUUID();
+    const targetGroupId = target.groupId;
     const shape: Shape = {
       id: crypto.randomUUID(),
       kind: 'text',
@@ -531,20 +649,26 @@ export class ProjectStore {
       size: [bredde, høyde, dybde],
       color: target.color,
       mode: gravert ? 'hole' : 'solid',
-      groupId: target.groupId ?? crypto.randomUUID(),
+      groupId: nyGruppe,
+      groupPath: [nyGruppe],
       text: trimmet,
       textHeight: høyde,
     };
 
-    const nyGruppe = shape.groupId!;
+    const berørteIds: string[] = [shape.id];
     this.project = {
       ...this.project,
       shapes: [
-        ...this.project.shapes.map((s) => (s.id === targetId ? { ...s, groupId: nyGruppe } : s)),
+        ...this.project.shapes.map((s) => {
+          const tilhørerTarget = s.id === targetId || (targetGroupId !== null && s.groupId === targetGroupId);
+          if (!tilhørerTarget) return s;
+          berørteIds.push(s.id);
+          return { ...s, groupId: nyGruppe, groupPath: [nyGruppe, ...effectiveGroupPath(s)] };
+        }),
         shape,
       ],
     };
-    this.selectedIds = new Set([targetId, shape.id]);
+    this.selectedIds = new Set(berørteIds);
     // Tekst-CSG tar tid på eldre maskiner — vis spinneren mens den går.
     this.isCompiling = true;
     return shape;
@@ -563,18 +687,24 @@ export class ProjectStore {
     // Kumulativ forskyvning så gjentatte lim-inn ikke lander oppå hverandre
     this.pasteCount++;
     const offset = 10 * this.pasteCount;
-    // Behold gruppering innad i det limte: remap gamle groupId-er til nye
+    // Behold gruppering (inkludert nøsting) innad i det limte: remap gamle groupId-er til nye
     const groupMap = new Map<string, string>();
     const newShapes = this.clipboard.map((s) => {
+      const srcPath = effectiveGroupPath(s);
       let groupId: string | null = null;
-      if (s.groupId) {
-        if (!groupMap.has(s.groupId)) groupMap.set(s.groupId, crypto.randomUUID());
-        groupId = groupMap.get(s.groupId)!;
+      let groupPath: string[] | undefined = undefined;
+      if (srcPath.length > 0) {
+        groupPath = srcPath.map((gid) => {
+          if (!groupMap.has(gid)) groupMap.set(gid, crypto.randomUUID());
+          return groupMap.get(gid)!;
+        });
+        groupId = groupPath[0];
       }
       return clampToGround({
         ...s,
         id: crypto.randomUUID(),
         groupId,
+        groupPath,
         position: [s.position[0] + offset, s.position[1] + offset, s.position[2]] as [number, number, number],
       });
     });
@@ -587,37 +717,67 @@ export class ProjectStore {
 
   groupSelected(): void {
     if (this.readOnly) return;
-    const ids = [...this.selectedIds];
-    if (ids.length < 2) return;  // gruppe trenger minst 2
+    const selected = this.selectedShapes();
+    if (selected.length < 2) return;
+
+    // Utvid til hele medlemsmassen av eventuelle valgte grupper, og krev minst
+    // to distinkte enheter på toppnivå (ikke pakk én eksisterende gruppe inn i seg selv).
+    const selectedGroups = new Set(selected.map((s) => s.groupId).filter(Boolean) as string[]);
+    const members = this.project.shapes.filter(
+      (s) => this.selectedIds.has(s.id) || (s.groupId !== null && selectedGroups.has(s.groupId)),
+    );
+    const topUnits = new Set(members.map((s) => s.groupId ?? s.id));
+    if (topUnits.size < 2) return;
+
     this.snapshot();
     const newGroupId = crypto.randomUUID();
-    this.updateShapes(ids, { groupId: newGroupId });
+    const memberIdSet = new Set(members.map((s) => s.id));
+    this.project = {
+      ...this.project,
+      shapes: this.project.shapes.map((s) => {
+        if (!memberIdSet.has(s.id)) return s;
+        return {
+          ...s,
+          groupId: newGroupId,
+          groupPath: [newGroupId, ...effectiveGroupPath(s)],
+        };
+      }),
+    };
+    this.selectedIds = memberIdSet;
+
     // Tung geometri (tekst/plantegning/scribble) i gruppen betyr at CSG-
     // kompileringen kan ta tid — vis spinner. Enkle primitiver kompileres raskt
     // nok til at en spinner bare ville blinket. SceneCanvas nullstiller flagget
     // når den påfølgende rebuild-en er ferdig.
-    const grouped = this.project.shapes.filter((s) => ids.includes(s.id));
-    if (grouped.some((s) => s.kind === 'text' || s.kind === 'sketch' || s.kind === 'scribble' || s.kind === 'stl')) {
+    if (members.some((s) => s.kind === 'text' || s.kind === 'sketch' || s.kind === 'scribble' || s.kind === 'stl')) {
       this.isCompiling = true;
     }
   }
 
   ungroupSelected(): void {
     if (this.readOnly) return;
-    const ids = [...this.selectedIds];
-    if (ids.length === 0) return;
-    // Plukk alle medlemmer av gruppene som er valgt (ikke bare de eksplisitt valgte)
+    if (this.selectedIds.size === 0) return;
+    // Plukk alle ytterste grupper som er valgt og skrell av ett nivå (beholder
+    // eventuelle indre grupper — f.eks. figur-med-hull — intakte).
     const affectedGroups = new Set(
       this.project.shapes
         .filter((s) => this.selectedIds.has(s.id) && s.groupId)
         .map((s) => s.groupId!),
     );
     if (affectedGroups.size === 0) return;
-    const allIds = this.project.shapes
-      .filter((s) => s.groupId && affectedGroups.has(s.groupId))
-      .map((s) => s.id);
     this.snapshot();
-    this.updateShapes(allIds, { groupId: null });
+    this.project = {
+      ...this.project,
+      shapes: this.project.shapes.map((s) => {
+        if (!s.groupId || !affectedGroups.has(s.groupId)) return s;
+        const rest = effectiveGroupPath(s).slice(1);
+        return {
+          ...s,
+          groupId: rest[0] ?? null,
+          groupPath: rest.length > 0 ? rest : undefined,
+        };
+      }),
+    };
   }
 
   // --- Juster/fordel ---
@@ -633,7 +793,7 @@ export class ProjectStore {
    */
   alignSelected(axis: 0 | 1 | 2, edge: 'min' | 'mid' | 'max'): void {
     if (this.readOnly) return;
-    this.applyMoves(computeAlignedPositions(this.selectedShapes(), axis, edge));
+    this.applyMoves(computeAlignedPositions(this.selectedShapesInOrder(), axis, edge));
   }
 
   /**
@@ -652,18 +812,18 @@ export class ProjectStore {
    */
   alignSelectedXY(xEdge: 'min' | 'mid' | 'max', yEdge: 'min' | 'mid' | 'max'): void {
     if (this.readOnly) return;
-    this.applyMoves(computeAlignedPositionsXY(this.selectedShapes(), xEdge, yEdge));
+    this.applyMoves(computeAlignedPositionsXY(this.selectedShapesInOrder(), xEdge, yEdge));
   }
 
   /** Vis skygge-preview av alignSelected uten å endre noe. */
   previewAlign(axis: 0 | 1 | 2, edge: 'min' | 'mid' | 'max'): void {
-    const moves = computeAlignedPositions(this.selectedShapes(), axis, edge);
+    const moves = computeAlignedPositions(this.selectedShapesInOrder(), axis, edge);
     this.alignPreview = moves.size > 0 ? moves : null;
   }
 
   /** Vis skygge-preview av alignSelectedXY uten å endre noe. */
   previewAlignXY(xEdge: 'min' | 'mid' | 'max', yEdge: 'min' | 'mid' | 'max'): void {
-    const moves = computeAlignedPositionsXY(this.selectedShapes(), xEdge, yEdge);
+    const moves = computeAlignedPositionsXY(this.selectedShapesInOrder(), xEdge, yEdge);
     this.alignPreview = moves.size > 0 ? moves : null;
   }
 
@@ -870,12 +1030,31 @@ export class ProjectStore {
     if (!Array.isArray(this.project.shapes)) return [];
     return this.project.shapes.filter((s) => this.selectedIds.has(s.id));
   }
+
+  /** Valgte figurer i rekkefølgen de ble valgt (første valgte først). */
+  private selectedShapesInOrder(): Shape[] {
+    if (!Array.isArray(this.project.shapes)) return [];
+    const byId = new Map(this.project.shapes.map((s) => [s.id, s]));
+    const out: Shape[] = [];
+    for (const id of this.selectedIds) {
+      const s = byId.get(id);
+      if (s) out.push(s);
+    }
+    return out;
+  }
 }
 
 export const STORE_CONTEXT_KEY = Symbol('akse-store');
 
+function effectiveGroupPath(s: Shape): string[] {
+  if (s.groupPath && s.groupPath.length > 0) return s.groupPath;
+  return s.groupId ? [s.groupId] : [];
+}
+
 /**
- * Beregn nye posisjoner for justering mot utvalgets felles bounding-boks.
+ * Beregn nye posisjoner for justering langs en akse i forhold til det første
+ * valgte objektet (ankeret står stille; øvrige objekter justeres mot det).
+ * Grupperte figurer (samme groupId) flyttes samlet som én enhet.
  * Returnerer kun figurer som faktisk flytter seg (delt av apply og hover-preview).
  */
 function computeAlignedPositions(
@@ -886,23 +1065,59 @@ function computeAlignedPositions(
   const moves = new Map<string, [number, number, number]>();
   if (shapes.length < 2) return moves;
 
-  let min = Infinity, max = -Infinity;
+  const units: Shape[][] = [];
+  const groupUnit = new Map<string, Shape[]>();
   for (const s of shapes) {
-    min = Math.min(min, s.position[axis] - s.size[axis] / 2);
-    max = Math.max(max, s.position[axis] + s.size[axis] / 2);
+    if (s.groupId) {
+      let u = groupUnit.get(s.groupId);
+      if (!u) {
+        u = [];
+        groupUnit.set(s.groupId, u);
+        units.push(u);
+      }
+      u.push(s);
+    } else {
+      units.push([s]);
+    }
   }
-  const target = edge === 'min' ? min : edge === 'max' ? max : (min + max) / 2;
+  if (units.length < 2) return moves;
+
+  const spanOf = (unit: Shape[]) => {
+    let min = Infinity, max = -Infinity;
+    for (const s of unit) {
+      const half = shapeHalfExtents(s)[axis];
+      min = Math.min(min, s.position[axis] - half);
+      max = Math.max(max, s.position[axis] + half);
+    }
+    return { min, max, mid: (min + max) / 2 };
+  };
+
+  // Første valgte objekt er ankeret — det står stille.
+  const anchor = spanOf(units[0]);
+  const target = edge === 'min' ? anchor.min : edge === 'max' ? anchor.max : anchor.mid;
 
   const r1 = (n: number) => Math.round(n * 10) / 10;
-  for (const s of shapes) {
-    const half = s.size[axis] / 2;
-    const newCoord = r1(edge === 'min' ? target + half : edge === 'max' ? target - half : target);
-    if (newCoord === s.position[axis]) continue;
-    const newPos = [...s.position] as [number, number, number];
-    newPos[axis] = newCoord;
-    // Bunn-klamp (kun relevant for Z-justering) — speiler clampToGround
-    if (newPos[2] < s.size[2] / 2) newPos[2] = s.size[2] / 2;
-    moves.set(s.id, newPos);
+  for (let i = 1; i < units.length; i++) {
+    const unit = units[i];
+    const span = spanOf(unit);
+    const current = edge === 'min' ? span.min : edge === 'max' ? span.max : span.mid;
+    let delta = target - current;
+    // Bunn-klamp (kun relevant for Z-justering): hele enheten stopper ved platen
+    if (axis === 2 && span.min + delta < 0) {
+      delta = 0 - span.min;
+    }
+    if (Math.abs(delta) < 1e-6) continue;
+    for (const s of unit) {
+      const newCoord = r1(s.position[axis] + delta);
+      if (newCoord === s.position[axis]) continue;
+      const newPos = [...s.position] as [number, number, number];
+      newPos[axis] = newCoord;
+      if (axis === 2) {
+        const minCenterZ = shapeHalfExtents(s)[2];
+        if (newPos[2] < minCenterZ) newPos[2] = minCenterZ;
+      }
+      moves.set(s.id, newPos);
+    }
   }
   return moves;
 }
@@ -946,9 +1161,9 @@ function computeDistributedPositions(
   const sorted = [...shapes].sort((a, b) => a.position[axis] - b.position[axis]);
   const first = sorted[0];
   const last = sorted[sorted.length - 1];
-  const spanMin = first.position[axis] - first.size[axis] / 2;
-  const spanMax = last.position[axis] + last.size[axis] / 2;
-  const sumSizes = sorted.reduce((acc, s) => acc + s.size[axis], 0);
+  const spanMin = first.position[axis] - shapeHalfExtents(first)[axis];
+  const spanMax = last.position[axis] + shapeHalfExtents(last)[axis];
+  const sumSizes = sorted.reduce((acc, s) => acc + shapeHalfExtents(s)[axis] * 2, 0);
   const gap = (spanMax - spanMin - sumSizes) / (sorted.length - 1);
 
   const r1 = (n: number) => Math.round(n * 10) / 10;
@@ -957,8 +1172,9 @@ function computeDistributedPositions(
     // Lik luft mellom figurene. Første/siste blir stående per konstruksjon.
     let cursor = spanMin;
     for (const s of sorted) {
-      newCoords.set(s.id, r1(cursor + s.size[axis] / 2));
-      cursor += s.size[axis] + gap;
+      const half = shapeHalfExtents(s)[axis];
+      newCoords.set(s.id, r1(cursor + half));
+      cursor += half * 2 + gap;
     }
   } else {
     // Overlappende figurer: fordel sentrene jevnt mellom første og siste
@@ -974,7 +1190,8 @@ function computeDistributedPositions(
     if (c === undefined || c === s.position[axis]) continue;
     const newPos = [...s.position] as [number, number, number];
     newPos[axis] = c;
-    if (newPos[2] < s.size[2] / 2) newPos[2] = s.size[2] / 2;
+    const minCenterZ = shapeHalfExtents(s)[2];
+    if (newPos[2] < minCenterZ) newPos[2] = minCenterZ;
     moves.set(s.id, newPos);
   }
   return moves;
@@ -1022,12 +1239,37 @@ function scribbleFootprint(
 }
 
 /**
+ * Påfør en oppdatering på en shape: synkroniser sketch-høyde, behold bunn-Z
+ * når bare rotasjonen endres (slik at figuren blir stående på platen i stedet
+ * for å synke under eller sveve over), og klamp mot arbeidsplaten.
+ *
+ * Figurer som inngår i en gruppe med hull (mode='hole') klampes IKKE enkeltvis
+ * mot Z ≥ 0: hvis hullet har kuttet bort bunnen av figuren, må både solid og
+ * hull kunne senkes under Z = 0 for at den utskårne figuren skal hvile på platen.
+ */
+function applyShapePatch(s: Shape, patch: Partial<Shape>, allShapes?: Shape[]): Shape {
+  let next = syncSketchHeight({ ...s, ...patch });
+  if (patch.rotation !== undefined && patch.position === undefined) {
+    const oldBottom = Math.max(0, s.position[2] - shapeHalfExtents(s)[2]);
+    const newHalfZ = shapeHalfExtents(next)[2];
+    next = {
+      ...next,
+      position: [next.position[0], next.position[1], oldBottom + newHalfZ],
+    };
+  }
+  if (next.groupId && allShapes?.some((m) => m.groupId === next.groupId && m.mode === 'hole')) {
+    return next;
+  }
+  return clampToGround(next);
+}
+
+/**
  * Sørger for at shapen ikke går under arbeidsflaten.
- * Internt er position[2] sentret; bunn = position[2] - size[2]/2.
- * Bunn må være ≥ 0, så minimum center_z = size_z/2.
+ * Internt er position[2] sentret; bunn = position[2] - halfZ (rotert).
+ * Bunn må være ≥ 0, så minimum center_z = halfZ.
  */
 function clampToGround(s: Shape): Shape {
-  const minCenterZ = s.size[2] / 2;
+  const minCenterZ = shapeHalfExtents(s)[2];
   if (s.position[2] < minCenterZ) {
     return { ...s, position: [s.position[0], s.position[1], minCenterZ] };
   }

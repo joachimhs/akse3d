@@ -5,6 +5,8 @@
   import type { SketchFigure } from '$lib/akse/plantegning/sketchTypes';
   import { getAkseConfig } from '$lib/config';
   import { normalizeDegrees, ROTATE_STEP_DEG } from '$lib/akse/plantegning/rotateFigures';
+  import { alignPatches, type AlignMode } from '$lib/akse/plantegning/alignFigures';
+  import { polygonize } from '$lib/akse/plantegning/polygonize';
   import { interpolate } from '$lib/texts';
 
   const config = getAkseConfig();
@@ -33,51 +35,40 @@
     });
   }
 
+  let allHole = $derived(selectedFigures.length > 0 && selectedFigures.every(f => f.mode === 'hole'));
+
   function setMode(mode: 'solid' | 'hole') {
-    if (!single) return;
-    if (single.mode === mode) return;
-    store.toggleMode();
+    if (selectedFigures.length === 0) return;
+    const toChange = selectedFigures.filter(f => f.mode !== mode);
+    if (toChange.length === 0) return;
+    store.beginDrag();
+    for (const f of toChange) {
+      store.updateFigureLive(f.id, { mode });
+    }
   }
 
-  // Justering (multi-select)
-  function alignLeft() {
-    const minX = Math.min(...selectedFigures.map(f => f.position.x));
-    for (const f of selectedFigures) {
-      store.updateFigure(f.id, { position: { x: minX, y: f.position.y } });
+  // Justering (multi-select) — justerer på faktiske ytterkanter (bounding-box)
+  // i forhold til første valgte objekt, og samler alle flyttinger i ett angre-steg.
+  function applyAlign(mode: AlignMode) {
+    const byId = new Map(store.figures.map(f => [f.id, f]));
+    const ordered: SketchFigure[] = [];
+    for (const id of store.selectedIds) {
+      const fig = byId.get(id);
+      if (fig) ordered.push(fig);
+    }
+    const patches = alignPatches(ordered, mode, f => polygonize(f).ring);
+    if (patches.size === 0) return;
+    store.beginDrag();
+    for (const [id, patch] of patches) {
+      store.updateFigureLive(id, patch);
     }
   }
-  function alignRight() {
-    const maxX = Math.max(...selectedFigures.map(f => f.position.x));
-    for (const f of selectedFigures) {
-      store.updateFigure(f.id, { position: { x: maxX, y: f.position.y } });
-    }
-  }
-  function alignTop() {
-    const maxY = Math.max(...selectedFigures.map(f => f.position.y));
-    for (const f of selectedFigures) {
-      store.updateFigure(f.id, { position: { x: f.position.x, y: maxY } });
-    }
-  }
-  function alignBottom() {
-    const minY = Math.min(...selectedFigures.map(f => f.position.y));
-    for (const f of selectedFigures) {
-      store.updateFigure(f.id, { position: { x: f.position.x, y: minY } });
-    }
-  }
-  function centerH() {
-    const xs = selectedFigures.map(f => f.position.x);
-    const center = (Math.min(...xs) + Math.max(...xs)) / 2;
-    for (const f of selectedFigures) {
-      store.updateFigure(f.id, { position: { x: center, y: f.position.y } });
-    }
-  }
-  function centerV() {
-    const ys = selectedFigures.map(f => f.position.y);
-    const center = (Math.min(...ys) + Math.max(...ys)) / 2;
-    for (const f of selectedFigures) {
-      store.updateFigure(f.id, { position: { x: f.position.x, y: center } });
-    }
-  }
+  const alignLeft   = () => applyAlign('left');
+  const alignRight  = () => applyAlign('right');
+  const alignTop    = () => applyAlign('top');
+  const alignBottom = () => applyAlign('bottom');
+  const centerH     = () => applyAlign('centerH');
+  const centerV     = () => applyAlign('centerV');
 
   function setPolygonMode(star: boolean) {
     if (!single || single.kind !== 'polygon') return;
@@ -126,7 +117,27 @@
   <h3>{config.texts.plantegningPropertiesPanel}</h3>
   {#if !single && !multi}
     <p class="empty">{config.texts.plantegningSelectToEdit}</p>
-  {:else if single}
+  {:else}
+    <!-- Solid/hull øverst som toggle — samme UX som i 3D-tegneren. -->
+    <div class="mode-section">
+      <div class="field-label">{config.texts.transformModeLabel} <span class="hotkey-hint">{config.texts.transformModeHotkey}</span></div>
+      <label class="toggle-row mode-toggle-row">
+        <span class="mode-option" class:active={!allHole}>{config.texts.plantegningModeSolid}</span>
+        <button
+          type="button"
+          class="toggle-switch"
+          class:on={allHole}
+          aria-label={config.texts.transformToggleSolidHole}
+          aria-pressed={allHole}
+          onclick={() => setMode(allHole ? 'solid' : 'hole')}
+        >
+          <span class="toggle-slider"></span>
+        </button>
+        <span class="mode-option" class:active={allHole}>{config.texts.plantegningModeHole}</span>
+      </label>
+    </div>
+  {/if}
+  {#if single}
     <div class="grid">
       <label>{config.texts.plantegningX}
         <div class="num-wrap">
@@ -319,12 +330,6 @@
         </div>
       </div>
     {/if}
-
-    <fieldset class="mode">
-      <legend>{config.texts.plantegningMode}</legend>
-      <label><input type="radio" name="mode" value="solid" checked={single.mode === 'solid'} onchange={() => setMode('solid')} /> {config.texts.plantegningModeSolid}</label>
-      <label><input type="radio" name="mode" value="hole" checked={single.mode === 'hole'} onchange={() => setMode('hole')} /> {config.texts.plantegningModeHole}</label>
-    </fieldset>
   {:else if multi}
     <p class="multi-info">{interpolate(config.texts.plantegningSelectedCount, { count: selectedFigures.length })}</p>
     <div class="align-grid">
@@ -457,14 +462,68 @@
   }
   .step:hover { background: var(--akse-tint, #e8f0fe); }
   .step:active { transform: scale(0.92); }
-  fieldset.mode {
-    border: 1px solid var(--border-color, #e5e7eb);
-    border-radius: var(--akse-radius-sm, 8px); padding: 8px;
-    display: flex; gap: 12px;
+  .mode-section {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
   }
-  fieldset legend { font-size: 12px; color: #6b7280; padding: 0 4px; }
-  fieldset label { flex-direction: row; align-items: center; gap: 4px; font-size: 13px; }
-  fieldset input[type="radio"] { accent-color: var(--primary-color, #2563eb); }
+  .hotkey-hint {
+    font-weight: 500;
+    color: var(--text-secondary, #6b7280);
+    opacity: 0.75;
+    margin-left: 4px;
+  }
+  .toggle-row {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+  }
+  .mode-toggle-row {
+    gap: 10px;
+  }
+  .mode-option {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-secondary, #6b7280);
+    transition: color 0.15s;
+  }
+  .mode-option.active {
+    color: var(--text-primary, #1e293b);
+    font-weight: 600;
+  }
+  .toggle-switch {
+    position: relative;
+    width: 40px;
+    height: 22px;
+    background: #cbd5e1;
+    border: none;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: background 0.2s;
+    padding: 0;
+  }
+  .toggle-switch.on {
+    background: var(--primary-color, #2563eb);
+  }
+  .toggle-switch:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 3px var(--akse-ring, rgba(37, 99, 235, 0.25));
+  }
+  .toggle-slider {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 18px;
+    height: 18px;
+    background: white;
+    border-radius: 50%;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.25);
+    transition: left 0.2s cubic-bezier(0.34, 1.4, 0.64, 1);
+  }
+  .toggle-switch.on .toggle-slider {
+    left: 20px;
+  }
   .align-grid {
     display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px;
   }
@@ -487,9 +546,6 @@
     label { font-size: 11px; }
     input[type="number"] { padding: 4px 7px; font-size: 13px; }
     .step { width: 28px; height: 28px; font-size: 16px; }
-    fieldset.mode { padding: 4px 8px 6px; gap: 10px; }
-    fieldset legend { font-size: 11px; }
-    fieldset label { font-size: 12px; }
     .preset-btn { padding: 4px; font-size: 13px; }
     .presets { gap: 3px; }
     .presets-label, .presets-row { font-size: 11px; }
