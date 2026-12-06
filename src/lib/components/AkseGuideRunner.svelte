@@ -224,17 +224,25 @@
       <div class="controls">
         <button class="btn-secondary" onclick={prev} disabled={isFirstStep}>{config.texts.guideChromeBack}</button>
         {#if currentStep.validator.type === 'info'}
-          <button
-            class="btn-primary"
-            onclick={() => {
-              markInfoPassed();
-              next();
-            }}
-          >
-            {passed[currentStep.id] ? config.texts.guideChromeNext : config.texts.guideChromeMarkPassed}
-          </button>
+          {#if isLastStep && passed[currentStep.id]}
+            <button class="btn-primary" onclick={close}>{config.texts.commonClose}</button>
+          {:else}
+            <button
+              class="btn-primary"
+              onclick={() => {
+                markInfoPassed();
+                next();
+              }}
+            >
+              {passed[currentStep.id] ? config.texts.guideChromeNext : config.texts.guideChromeMarkPassed}
+            </button>
+          {/if}
         {:else if passed[currentStep.id]}
-          <button class="btn-primary" onclick={next} disabled={isLastStep}>{config.texts.guideChromeNext}</button>
+          {#if isLastStep}
+            <button class="btn-primary" onclick={close}>{config.texts.commonClose}</button>
+          {:else}
+            <button class="btn-primary" onclick={next}>{config.texts.guideChromeNext}</button>
+          {/if}
         {:else}
           <button class="btn-secondary" onclick={next} disabled={isLastStep}>{config.texts.guideChromeSkip}</button>
         {/if}
