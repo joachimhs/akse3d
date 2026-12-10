@@ -7,7 +7,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 // three-bvh-csg's .d.ts har Brush extends Mesh fra 'three' — siden 'three' ikke har
 // type-deklarasjoner i prosjektet, ender Brush opp uten Mesh-medlemmer (geometry,
 // updateMatrixWorld, etc). Vi caster derfor til any der vi trenger Mesh-API-et.
-import { Brush, Evaluator, ADDITION, SUBTRACTION } from 'three-bvh-csg';
+import { Brush, Evaluator, SUBTRACTION } from 'three-bvh-csg';
 import type { Shape } from '$lib/models';
 import { buildGeometry, applyTransform } from './shapes';
 import { buildTextGeometrySync } from './textGeometry';
@@ -197,7 +197,7 @@ export class CsgEngine {
     const toDispose: Brush[] = [];
     try {
       const evaluated = this.evaluateNode(shapes, 0, origin, toDispose);
-      if (!evaluated) {
+      if (!evaluated || evaluated.brushes.length === 0) {
         for (const b of toDispose) (b as any).geometry.dispose();
         return { groupId, mesh: null, shapeIds, origin };
       }
@@ -209,7 +209,22 @@ export class CsgEngine {
         ...SOLID_MATERIAL_DEFAULTS,
       });
 
-      const mesh = new THREE.Mesh((evaluated.brush as any).geometry.clone(), material);
+      let mesh: THREE.Mesh;
+      if (evaluated.brushes.length === 1) {
+        mesh = new THREE.Mesh((evaluated.brushes[0] as any).geometry.clone(), material);
+      } else {
+        // Flere uavhengige lukkede skall i samme gruppe: holdes adskilt i en
+        // THREE.Group i stedet for å kjede three-bvh-csg ADDITION. Kjedet CSG-union
+        // på kurvede/koplanare flater etterlater tusenvis av åpne T-kryss-kanter
+        // som gir hull når modellen slices. Med separate lukkede skall kan
+        // makeManifold() reparere hvert skall for seg, og alle slicere forener
+        // overlappende lukkede skall eksakt per lag.
+        const group = new THREE.Group();
+        for (const b of evaluated.brushes) {
+          group.add(new THREE.Mesh((b as any).geometry.clone(), material));
+        }
+        mesh = group as unknown as THREE.Mesh;
+      }
 
       for (const b of toDispose) (b as any).geometry.dispose();
 
@@ -253,34 +268,23 @@ export class CsgEngine {
     }
   }
 
-  /** Slå sammen én eller flere brushes til ett (rask sammenslåing hvis adskilte). */
-  private unionBrushes(brushes: Brush[], toDispose: Brush[]): Brush {
-    if (brushes.length === 1) return brushes[0];
-    const merged = anyBrushesOverlap(brushes) ? null : mergeDisjointBrushGeometries(brushes);
-    if (merged) {
-      const b = makeGeometryBrush(merged);
-      toDispose.push(b);
-      return b;
-    }
-    let result = brushes[0];
-    for (let i = 1; i < brushes.length; i++) {
-      result = this.evaluator.evaluate(result, brushes[i], ADDITION);
-      toDispose.push(result);
-    }
-    return result;
-  }
-
   /**
    * Rekursiv CSG-evaluering etter grupperingsrekkefølge (`groupPath`).
    * Undergrupper evalueres ferdig før de kombineres på ytre nivå, slik at et
    * hull i en tidligere gruppe aldri skjærer i figurer som grupperes inn senere.
+   *
+   * Returnerer en liste med lukkede skall i stedet for å slå sammen alle solider
+   * med kjedet `ADDITION`: `(A ∪ B) \ C = (A \ C) ∪ (B \ C)`. Dermed unngår vi
+   * at `three-bvh-csg` akkumulerer åpne kanter og ødelagte flater når mange
+   * figurer grupperes sammen, og hull skjæres bare i de solidene de faktisk
+   * overlapper.
    */
   private evaluateNode(
     shapes: Shape[],
     depth: number,
     origin: [number, number, number],
     toDispose: Brush[],
-  ): { brush: Brush; mode: 'solid' | 'hole' } | null {
+  ): { brushes: Brush[]; mode: 'solid' | 'hole' } | null {
     const directSolids: Shape[] = [];
     const directHoles: Shape[] = [];
     const subGroups = new Map<string, Shape[]>();
@@ -316,34 +320,48 @@ export class CsgEngine {
     for (const subShapes of subGroups.values()) {
       const sub = this.evaluateNode(subShapes, depth + 1, origin, toDispose);
       if (!sub) continue;
-      if (sub.mode === 'hole') holeBrushes.push(sub.brush);
-      else solidBrushes.push(sub.brush);
+      if (sub.mode === 'hole') holeBrushes.push(...sub.brushes);
+      else solidBrushes.push(...sub.brushes);
     }
 
     if (solidBrushes.length === 0) {
       if (holeBrushes.length === 0) return null;
-      return { brush: this.unionBrushes(holeBrushes, toDispose), mode: 'hole' };
+      return { brushes: holeBrushes, mode: 'hole' };
     }
 
-    let result = this.unionBrushes(solidBrushes, toDispose);
+    if (holeBrushes.length === 0) {
+      return { brushes: solidBrushes, mode: 'solid' };
+    }
 
-    if (holeBrushes.length > 0) {
-      let toSubtract = holeBrushes;
-      if (holeBrushes.length >= 2 && !anyBrushesOverlap(holeBrushes)) {
-        const mergedHoles = mergeDisjointBrushGeometries(holeBrushes);
+    const resultSolids: Brush[] = [];
+    for (const solid of solidBrushes) {
+      const overlappingHoles = holeBrushes.filter((h) => brushesOverlap(solid, h));
+      if (overlappingHoles.length === 0) {
+        resultSolids.push(solid);
+        continue;
+      }
+
+      let toSubtract = overlappingHoles;
+      if (overlappingHoles.length >= 2 && !anyBrushesOverlap(overlappingHoles)) {
+        const mergedHoles = mergeDisjointBrushGeometries(overlappingHoles);
         if (mergedHoles) {
           const holeBrush = makeGeometryBrush(mergedHoles);
           toDispose.push(holeBrush);
           toSubtract = [holeBrush];
         }
       }
+
+      let cur = solid;
       for (const h of toSubtract) {
-        result = this.evaluator.evaluate(result, h, SUBTRACTION);
-        toDispose.push(result);
+        cur = this.evaluator.evaluate(cur, h, SUBTRACTION);
+        toDispose.push(cur);
+      }
+      if (brushHasTriangles(cur)) {
+        resultSolids.push(cur);
       }
     }
 
-    return { brush: result, mode: 'solid' };
+    return resultSolids.length > 0 ? { brushes: resultSolids, mode: 'solid' } : null;
   }
 
   private makeBrush(shape: Shape, origin: [number, number, number]): Brush | null {
@@ -436,17 +454,30 @@ export function buildShapeGeometry(shape: Shape): THREE.BufferGeometry | null {
   return buildGeometry(shape);
 }
 
+function brushBox(b: Brush): THREE.Box3 {
+  const g = (b as any).geometry as THREE.BufferGeometry;
+  if (!g.boundingBox) g.computeBoundingBox();
+  return g.boundingBox as THREE.Box3;
+}
+
+function brushesOverlap(a: Brush, b: Brush): boolean {
+  return brushBox(a).intersectsBox(brushBox(b));
+}
+
+function brushHasTriangles(b: Brush): boolean {
+  const g = (b as any).geometry as THREE.BufferGeometry;
+  if (!g) return false;
+  const count = g.index ? g.index.count : (g.attributes.position?.count ?? 0);
+  return count >= 3;
+}
+
 /**
  * True hvis minst to av brush-geometriene har overlappende bounding-bokser.
  * Berøring teller som overlapp (intersectsBox) — da skal CSG sveise sammen
  * flatene i stedet for å la to sammenfallende flater bli liggende oppå hverandre.
  */
 function anyBrushesOverlap(brushes: Brush[]): boolean {
-  const boxes = brushes.map((b) => {
-    const g = (b as any).geometry as THREE.BufferGeometry;
-    g.computeBoundingBox();
-    return g.boundingBox as THREE.Box3;
-  });
+  const boxes = brushes.map(brushBox);
   for (let i = 0; i < boxes.length; i++) {
     for (let j = i + 1; j < boxes.length; j++) {
       if (boxes[i].intersectsBox(boxes[j])) return true;
