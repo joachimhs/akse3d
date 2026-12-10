@@ -239,3 +239,104 @@ test('en gruppe stopper samlet — det er den laveste figuren som bestemmer', ()
 test('tomt utvalg endrer ingenting', () => {
   assert.deepEqual(groundedDelta([], [1, 2, -99]), [1, 2, -99]);
 });
+
+// ── Roterte figurer ─────────────────────────────────────────────────────────
+
+test('figur rotert 90° rundt Y: hjørnedrag skalerer riktige lokale akser uten hopp', () => {
+  // Boks 60×10×10 rotert 90° rundt Y → i verden er bredden (X) 10 mm og dybden (Y) 60 mm.
+  const start = [kube({ position: [0, 0, 5], size: [60, 10, 10], rotation: [0, 90, 0] })];
+  const b = selectionBox(start)!;
+  assert.ok(Math.abs((b.max[0] - b.min[0]) - 10) < 1e-6);
+  assert.ok(Math.abs((b.max[1] - b.min[1]) - 60) < 1e-6);
+
+  // Dra NE-hjørnet slik at verdens-X dobles (10 → 20 mm) mens verdens-Y holdes på 60 mm.
+  // Ankeret SW ligger i (−5, −30, 0), så punktet (15, 30, 0) gir spenn 20×60.
+  const r = resizeSelection(start, b, 'ne', [15, 30, 0]);
+  // Lokal size[0] (som peker langs verdens-Y) skal forbli 60, mens lokal size[1]
+  // (som peker langs verdens-X) skal dobles fra 10 til 20 — IKKE omvendt!
+  assert.deepEqual(r[0].size, [60, 20, 10]);
+
+  const nyBoks = selectionBox([{ ...start[0], ...r[0] }])!;
+  assert.ok(Math.abs((nyBoks.max[0] - nyBoks.min[0]) - 20) < 0.1, 'verdensbredde blir 20');
+  assert.ok(Math.abs((nyBoks.max[1] - nyBoks.min[1]) - 60) < 0.1, 'verdensdybde forblir 60');
+  assert.ok(Math.abs(nyBoks.min[0] - b.min[0]) < 0.1, 'anker-X står stille');
+  assert.ok(Math.abs(nyBoks.min[1] - b.min[1]) < 0.1, 'anker-Y står stille');
+  assert.ok(Math.abs(nyBoks.min[2] - 0) < 0.1, 'bunnen blir liggende på platen');
+});
+
+test('figur vippet 90° rundt X: topphåndtaket skalerer lokal dybde, ikke lokal høyde', () => {
+  // Boks 20×60×10 vippet 90° rundt X → i verden er høyden (Z) 60 mm og dybden (Y) 10 mm.
+  const start = [kube({ position: [0, 0, 30], size: [20, 60, 10], rotation: [90, 0, 0] })];
+  const b = selectionBox(start)!;
+  assert.ok(Math.abs((b.max[2] - b.min[2]) - 60) < 1e-6);
+
+  // Halvér verdenshøyden fra 60 til 30 mm med topphåndtaket.
+  const r = resizeSelection(start, b, 'top', [0, 0, 30]);
+  assert.deepEqual(r[0].size, [20, 30, 10]);
+
+  const nyBoks = selectionBox([{ ...start[0], ...r[0] }])!;
+  assert.ok(Math.abs((nyBoks.max[2] - nyBoks.min[2]) - 30) < 0.1, 'verdenshøyde blir 30');
+  assert.ok(Math.abs((nyBoks.max[1] - nyBoks.min[1]) - 10) < 0.1, 'verdensdybde forblir 10');
+  assert.ok(Math.abs(nyBoks.min[2] - 0) < 0.1, 'bunnen blir stående på platen');
+});
+
+test('figur vippet 90° rundt Z: topphåndtaket skalerer lokal bredde', () => {
+  // Boks 50×10×10 vippet 90° rundt Z → i verden er høyden (Z) 50 mm og bredden (X) 10 mm.
+  const start = [kube({ position: [0, 0, 25], size: [50, 10, 10], rotation: [0, 0, 90] })];
+  const b = selectionBox(start)!;
+  assert.ok(Math.abs((b.max[2] - b.min[2]) - 50) < 1e-6);
+
+  const r = resizeSelection(start, b, 'top', [0, 0, 25]);
+  assert.deepEqual(r[0].size, [25, 10, 10]);
+
+  const nyBoks = selectionBox([{ ...start[0], ...r[0] }])!;
+  assert.ok(Math.abs((nyBoks.max[2] - nyBoks.min[2]) - 25) < 0.1);
+  assert.ok(Math.abs(nyBoks.min[2] - 0) < 0.1);
+});
+
+test('figur rotert 45° rundt Y: jevn skalering og fast ankerhjørne', () => {
+  const start = [kube({ position: [0, 0, 5], size: [40, 20, 10], rotation: [0, 45, 0] })];
+  const b = selectionBox(start)!;
+  const w0 = b.max[0] - b.min[0];
+  const d0 = b.max[1] - b.min[1];
+
+  // Uniform dobling i X og Y: begge lokale mål dobles nøyaktig.
+  const rUniform = resizeSelection(start, b, 'ne', [b.min[0] + w0 * 2, b.min[1] + d0 * 2, 0]);
+  assert.deepEqual(rUniform[0].size, [80, 40, 10]);
+  const bUniform = selectionBox([{ ...start[0], ...rUniform[0] }])!;
+  assert.ok(Math.abs(bUniform.min[0] - b.min[0]) < 0.1, 'anker-X står stille');
+  assert.ok(Math.abs(bUniform.min[1] - b.min[1]) < 0.1, 'anker-Y står stille');
+
+  // Strekk bare X til 2× (Y = 1×): ankerhjørnet blir stående og høyden står urørt.
+  const rStretch = resizeSelection(start, b, 'ne', [b.min[0] + w0 * 2, b.max[1], 0]);
+  assert.equal(rStretch[0].size[2], 10);
+  const bStretch = selectionBox([{ ...start[0], ...rStretch[0] }])!;
+  assert.ok(Math.abs(bStretch.min[0] - b.min[0]) < 0.1, 'anker-X står stille ved skrått drag');
+  assert.ok(Math.abs(bStretch.min[1] - b.min[1]) < 0.1, 'anker-Y står stille ved skrått drag');
+  assert.ok(Math.abs(bStretch.min[2] - 0) < 0.1, 'bunnen blir på platen');
+});
+
+test('skråstilt figur (45° rundt X) blir stående på platen ved hjørnedrag', () => {
+  const half = (20 * Math.SQRT1_2 + 10 * Math.SQRT1_2) / 2;
+  const start = [kube({ position: [0, 0, half], size: [20, 20, 10], rotation: [45, 0, 0] })];
+  const b = selectionBox(start)!;
+  assert.ok(Math.abs(b.min[2]) < 1e-6);
+
+  const r = resizeSelection(start, b, 'ne', [b.max[0] + 20, b.max[1] + 20, 0]);
+  const nyBoks = selectionBox([{ ...start[0], ...r[0] }])!;
+  assert.ok(Math.abs(nyBoks.min[2] - 0) < 0.1, `bunnen må bli i 0, fikk ${nyBoks.min[2]}`);
+});
+
+test('rotert gruppe skaleres riktig langs hvert medlems lokale akser', () => {
+  // To 40×10×10-bokser rotert 90° rundt Y, plassert side om side langs X.
+  const start = [
+    kube({ id: 'a', position: [-10, 0, 5], size: [40, 10, 10], rotation: [0, 90, 0] }),
+    kube({ id: 'b', position: [10, 0, 5], size: [40, 10, 10], rotation: [0, 90, 0] }),
+  ];
+  const b = selectionBox(start)!; // X: -15..15 (30 mm), Y: -20..20 (40 mm)
+  // Doble X (30 → 60), behold Y (40)
+  const r = resizeSelection(start, b, 'ne', [45, 20, 0]);
+  assert.deepEqual(r[0].size, [40, 20, 10]);
+  assert.deepEqual(r[1].size, [40, 20, 10]);
+  assert.equal(r[1].position[0] - r[0].position[0], 40);
+});

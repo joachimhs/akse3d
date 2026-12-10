@@ -15,6 +15,11 @@
   import { shapeHalfExtents } from '$lib/akse/resizeSelection';
   import { rotateShapesRigidly } from '$lib/akse/groupRotation';
   import {
+    placeDimStack,
+    type DimStackSide,
+    type ScreenPoint,
+  } from '$lib/akse/dimStackLayout';
+  import {
     orbitAroundTarget,
     panInScreenPlane,
     cameraForView,
@@ -480,8 +485,9 @@
       frameId = requestAnimationFrame(loop);
       controls.update();
       renderer.render(scene, camera);
-      // Lista skal holde seg på venstre side av utvalget også når man roterer.
-      if (dimStack) dimStack.obj.position.copy(dimStackAnchor(dimStack.box));
+      // Lista skal holde seg synlig innenfor lerretet ved siden av utvalget også
+      // når man roterer kameraet eller jobber på lav oppløsning.
+      positionDimStack();
       scaleResizeHandles();
       labelRenderer.render(scene, camera);
     };
@@ -1190,7 +1196,7 @@
     }
 
     resizeState = { handle, start, box, plane };
-    beginLiveResize(start.map((m) => m.id));
+    beginLiveResize(start);
     controls.enabled = false;
     // Slipper man taket utenfor lerretet, må pointerup likevel komme hit:
     // ellers blir draget stående åpent, og scenen bygges aldri om.
@@ -1215,38 +1221,110 @@
   // f.eks. en bokstav-gravering skåret på nytt i den nye bredden.
 
   let liveResize: {
-    meshes: Array<{ obj: THREE.Object3D; origin: [number, number, number] }>;
+    meshes: Array<{
+      obj: THREE.Object3D;
+      origin: [number, number, number];
+      /**
+       * Enkeltfigur: skaler langs figurens lokale roterte akser (T · R · S · R⁻¹)
+       * i stedet for verdensaksene. Ellers ville en rotert figur sett skjæret ut
+       * under draget og hoppet til en annen form når geometrien bygges om ved slipp.
+       */
+      solo?: {
+        id: string;
+        startSize: [number, number, number];
+        rotMatrix: THREE.Matrix4;
+        rotMatrixInv: THREE.Matrix4;
+      };
+    }>;
   } | null = null;
 
-  function beginLiveResize(ids: string[]) {
+  function beginLiveResize(start: ResizeMember[]) {
     if (!shapeRoot) return;
-    const berørt = new Set(ids);
+    const startById = new Map(start.map((m) => [m.id, m]));
     const meshes = shapeRoot.children
       .filter((c) => {
         const shapeIds: string[] = c.userData.shapeIds ?? [];
-        return shapeIds.some((id) => berørt.has(id));
+        return shapeIds.some((id) => startById.has(id));
       })
       // three (x, y, z) → bruker (x, −z, y): meshen står i gruppas origo.
-      .map((obj) => ({
-        obj,
-        origin: [obj.position.x, -obj.position.z, obj.position.y] as [number, number, number],
-      }));
+      .map((obj) => {
+        const shapeIds: string[] = obj.userData.shapeIds ?? [];
+        const soloMember = shapeIds.length === 1 ? startById.get(shapeIds[0]) : undefined;
+        let solo: {
+          id: string;
+          startSize: [number, number, number];
+          rotMatrix: THREE.Matrix4;
+          rotMatrixInv: THREE.Matrix4;
+        } | undefined;
+        if (soloMember) {
+          const rot = soloMember.rotation ?? [0, 0, 0];
+          const rotMatrix = new THREE.Matrix4().makeRotationFromEuler(
+            new THREE.Euler(
+              THREE.MathUtils.degToRad(rot[0]),
+              THREE.MathUtils.degToRad(rot[1]),
+              THREE.MathUtils.degToRad(rot[2]),
+              'XYZ',
+            ),
+          );
+          solo = {
+            id: soloMember.id,
+            startSize: [...soloMember.size] as [number, number, number],
+            rotMatrix,
+            rotMatrixInv: rotMatrix.clone().transpose(),
+          };
+        }
+        return {
+          obj,
+          origin: [obj.position.x, -obj.position.z, obj.position.y] as [number, number, number],
+          solo,
+        };
+      });
     liveResize = { meshes };
   }
 
   /** `faktor` er strekket per akse i brukerens rom, om `anchor`. */
-  function applyLiveResize(anchor: [number, number, number], faktor: [number, number, number]) {
+  function applyLiveResize(
+    anchor: [number, number, number],
+    faktor: [number, number, number],
+    nye: Array<{ id: string; position: [number, number, number]; size: [number, number, number] }>,
+  ) {
     if (!liveResize) return;
-    for (const { obj, origin } of liveResize.meshes) {
-      const nyOrigo = [0, 1, 2].map((a) => anchor[a] + (origin[a] - anchor[a]) * faktor[a]);
-      obj.position.set(nyOrigo[0], nyOrigo[2], -nyOrigo[1]);
-      obj.scale.set(faktor[0], faktor[2], faktor[1]);
+    const byId = new Map(nye.map((n) => [n.id, n]));
+    for (const { obj, origin, solo } of liveResize.meshes) {
+      const updated = solo ? byId.get(solo.id) : undefined;
+      if (solo && updated) {
+        const sx = solo.startSize[0] > 1e-6 ? updated.size[0] / solo.startSize[0] : 1;
+        const sy = solo.startSize[2] > 1e-6 ? updated.size[2] / solo.startSize[2] : 1;
+        const sz = solo.startSize[1] > 1e-6 ? updated.size[1] / solo.startSize[1] : 1;
+        const scaleMat = new THREE.Matrix4().makeScale(sx, sy, sz);
+        const transMat = new THREE.Matrix4().makeTranslation(
+          updated.position[0],
+          updated.position[2],
+          -updated.position[1],
+        );
+        obj.matrixAutoUpdate = false;
+        obj.matrix
+          .copy(transMat)
+          .multiply(solo.rotMatrix)
+          .multiply(scaleMat)
+          .multiply(solo.rotMatrixInv);
+        obj.matrixWorldNeedsUpdate = true;
+      } else {
+        const nyOrigo = [0, 1, 2].map((a) => anchor[a] + (origin[a] - anchor[a]) * faktor[a]);
+        obj.position.set(nyOrigo[0], nyOrigo[2], -nyOrigo[1]);
+        obj.scale.set(faktor[0], faktor[2], faktor[1]);
+      }
     }
   }
 
   function endLiveResize() {
     if (!liveResize) return;
-    for (const { obj } of liveResize.meshes) obj.scale.set(1, 1, 1);
+    for (const { obj, origin } of liveResize.meshes) {
+      obj.matrixAutoUpdate = true;
+      obj.scale.set(1, 1, 1);
+      obj.position.set(origin[0], origin[2], -origin[1]);
+      obj.updateMatrix();
+    }
     liveResize = null;
     rebuildMeshes(store.project.shapes);
   }
@@ -1266,8 +1344,9 @@
     // three (x, y, z) → bruker (x, −z, y)
     const { handle, start, box } = resizeState;
     const punktBruker: [number, number, number] = [punkt.x, -punkt.z, punkt.y];
-    applyLiveResize(anchorFor(handle, box), resizeFactors(box, handle, punktBruker));
+    const faktor = resizeFactors(box, handle, punktBruker);
     const nye = resizeSelection(start, box, handle, punktBruker);
+    applyLiveResize(anchorFor(handle, box), faktor, nye);
     for (const n of nye) {
       store.updateShape(n.id, { size: n.size, position: n.position });
     }
@@ -2260,6 +2339,7 @@
       const c = dimensionRoot.children[0];
       dimensionRoot.remove(c);
     }
+    dimStackHost?.replaceChildren();
     dimStack = null;
 
     if (store.inputMode !== 'pointer') return;
@@ -2557,7 +2637,7 @@
 
     // Rad 1: Flytt · Størrelse · Roter
     const modeRow = document.createElement('div');
-    modeRow.style.cssText = 'display: flex; align-items: center; gap: 3px;';
+    modeRow.style.cssText = 'display: flex; flex-wrap: wrap; align-items: center; gap: 3px;';
 
     const items: Array<{ mode: 'translate' | 'scale' | 'rotate'; icon: string; label: string; tip: string }> = [
       { mode: 'translate', icon: 'fa-up-down-left-right', label: config.texts.sceneMove, tip: config.texts.sceneMoveTip },
@@ -2601,6 +2681,7 @@
       const snapRow = document.createElement('div');
       snapRow.style.cssText = `
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         gap: 3px;
         padding-top: 4px;
@@ -2752,11 +2833,14 @@
   // se på. Nå står de samlet i én liste ved siden av utvalget.
 
   const DIM_STACK_CSS = `
+    position: absolute;
+    top: 0;
+    left: 0;
     display: flex;
     flex-direction: column;
     align-items: flex-end;
     gap: 4px;
-    padding-right: 6px;
+    max-width: calc(100% - 56px);
     pointer-events: none;  /* radene slår den på igjen selv */
   `;
 
@@ -2770,40 +2854,40 @@
   /** Utvalget lista skal legge seg ved siden av, i brukerens rom. */
   type DimAnchorBox = { cx: number; cy: number; cz: number; w: number; d: number; h: number; offset: number };
 
-  let dimStack: { obj: CSS2DObject; box: DimAnchorBox } | null = null;
+  let dimStackHost: HTMLDivElement;
+  let dimStack: {
+    el: HTMLDivElement;
+    box: DimAnchorBox;
+    side: DimStackSide;
+    lastX: number;
+    lastY: number;
+    lastSide: DimStackSide | null;
+  } | null = null;
 
   function mountDimStack(stack: HTMLDivElement, box: DimAnchorBox) {
-    if (stack.childElementCount === 0) return;
-    const obj = new CSS2DObject(stack);
-    // Forankret i sin egen høyre kant, så lista vokser mot venstre fra punktet.
-    obj.center.set(1, 0.5);
-    obj.position.copy(dimStackAnchor(box));
-    dimensionRoot.add(obj);
-    dimStack = { obj, box };
+    if (stack.childElementCount === 0 || !dimStackHost) return;
+    dimStackHost.replaceChildren(stack);
+    dimStack = { el: stack, box, side: 'left', lastX: NaN, lastY: NaN, lastSide: null };
+    positionDimStack();
 
     if (pendingDimEditIndex !== null) {
       const idx = pendingDimEditIndex;
       pendingDimEditIndex = null;
-      // CSS2DRenderer legger først `stack` inn i DOM-en ved render(). Uten et
-      // synkront render-kall her er `target` frakoblet DOM-en når click()/focus()/select()
-      // kjører, slik at feltet mister fokus og teksten ikke blir markert.
-      if (labelRenderer && scene && camera) {
-        labelRenderer.render(scene, camera);
-      }
       const target = stack.querySelectorAll<HTMLElement>('.akse-dim-label')[idx];
       if (target) target.click();
     }
   }
 
   /**
-   * Punktet lista henger fra: midt på den av utvalgets fire sider som ligger
-   * lengst til venstre på skjermen akkurat nå.
-   *
-   * En fast side ville fulgt figuren rundt når man roterer scenen, og endt opp
-   * oppå den igjen. Siden velges derfor på nytt for hvert bilde — fire
-   * projeksjoner, som ikke er noe å snakke om.
+   * Projiser de fire sidene av utvalget til skjermpiksler og finn ytterpunktene
+   * til venstre og høyre — slik at panelet kan ligge på venstre side når det er
+   * plass, og flippe til høyre eller klemmes inn i synlig område på lav oppløsning.
    */
-  function dimStackAnchor(box: DimAnchorBox): THREE.Vector3 {
+  function projectDimAnchors(
+    box: DimAnchorBox,
+    vw: number,
+    vh: number,
+  ): { left: ScreenPoint | null; right: ScreenPoint | null } {
     const { cx, cy, cz, w, d, offset } = box;
     // three (x, y, z) = bruker (x, z, −y)
     const kandidater = [
@@ -2812,16 +2896,51 @@
       new THREE.Vector3(cx, cz, -(cy - d / 2 - offset)),
       new THREE.Vector3(cx, cz, -(cy + d / 2 + offset)),
     ];
-    let beste = kandidater[0];
-    let besteX = Infinity;
+    let left: ScreenPoint | null = null;
+    let right: ScreenPoint | null = null;
     for (const k of kandidater) {
-      const x = k.clone().project(camera).x;
-      if (x < besteX) {
-        besteX = x;
-        beste = k;
-      }
+      const p = k.project(camera);
+      if (p.z > 1) continue; // bak kameraet
+      const sx = (p.x * 0.5 + 0.5) * vw;
+      const sy = (-p.y * 0.5 + 0.5) * vh;
+      if (!left || sx < left.x) left = { x: sx, y: sy };
+      if (!right || sx > right.x) right = { x: sx, y: sy };
     }
-    return beste;
+    return { left, right };
+  }
+
+  function positionDimStack() {
+    if (!dimStack || !containerEl || !camera) return;
+    const vw = containerEl.clientWidth;
+    const vh = containerEl.clientHeight;
+    if (vw <= 0 || vh <= 0) return;
+
+    const { left, right } = projectDimAnchors(dimStack.box, vw, vh);
+    const placed = placeDimStack(
+      left,
+      right,
+      { width: dimStack.el.offsetWidth, height: dimStack.el.offsetHeight },
+      {
+        width: vw,
+        height: vh,
+        leftInset: 28,
+        rightInset: 28,
+        topInset: 58,
+        bottomInset: 12 + sceneBottomInset,
+      },
+      dimStack.side,
+    );
+
+    dimStack.side = placed.side;
+    if (placed.side !== dimStack.lastSide) {
+      dimStack.el.style.alignItems = placed.side === 'left' ? 'flex-end' : 'flex-start';
+      dimStack.lastSide = placed.side;
+    }
+    if (placed.x !== dimStack.lastX || placed.y !== dimStack.lastY) {
+      dimStack.el.style.transform = `translate(${placed.x}px, ${placed.y}px)`;
+      dimStack.lastX = placed.x;
+      dimStack.lastY = placed.y;
+    }
   }
 
   function addGuideLine(start: THREE.Vector3, end: THREE.Vector3) {
@@ -3471,6 +3590,7 @@
 
 <div class="scene-wrapper" class:place-mode={store.pendingShapeKind}>
   <div bind:this={containerEl} class="scene-container"></div>
+  <div bind:this={dimStackHost} class="dim-stack-layer"></div>
 
   {#if webglUnavailable}
     <div class="webgl-missing" role="alert">
@@ -3636,6 +3756,13 @@
     height: 100%;
     position: relative;
     touch-action: none;  /* viktig for pinch/orbit på touch */
+  }
+  .dim-stack-layer {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    overflow: hidden;
+    z-index: 4;
   }
   .scene-wrapper {
     position: relative;

@@ -39,21 +39,21 @@ export interface ResizeMember {
 }
 
 /**
- * Halv utstrekning langs [X, Y, Z] i brukerens rom etter at figurens
+ * Enhetsvektorene for figurens tre lokale akser ([size[0], size[1], size[2]], dvs.
+ * bredde, dybde, høyde) uttrykt i brukerens rom [X, Y, Z] etter at figurens
  * Euler-rotasjon (XYZ, grader) er påført — nøyaktig samme rotasjonsmatrise
  * som `applyTransform` i shapes.ts.
  *
- * Lokalt i Three.js har geometrien halv-utstrekningene (size[0]/2, size[2]/2, size[1]/2)
- * langs (threeX, threeY, threeZ), der threeY = bruker-Z (høyde) og threeZ = −bruker-Y (dybde).
- * For en urotért figur ([0, 0, 0]) gir dette [size[0]/2, size[1]/2, size[2]/2].
+ * Lokalt i Three.js ligger size[0] langs threeX, size[1] langs −threeZ og
+ * size[2] langs threeY (der threeY = bruker-Z og threeZ = −bruker-Y).
  */
-export function rotatedHalfExtents(size: Vec3, rotation?: Vec3): Vec3 {
-  const hx = size[0] / 2;
-  const hy = size[2] / 2; // Three.js Y = bruker Z (høyde)
-  const hz = size[1] / 2; // Three.js Z = −bruker Y (dybde)
-
+function rotatedLocalAxes(rotation?: Vec3): [Vec3, Vec3, Vec3] {
   if (!rotation || (rotation[0] === 0 && rotation[1] === 0 && rotation[2] === 0)) {
-    return [hx, hz, hy];
+    return [
+      [1, 0, 0],
+      [0, 1, 0],
+      [0, 0, 1],
+    ];
   }
 
   const deg = Math.PI / 180;
@@ -78,11 +78,51 @@ export function rotatedHalfExtents(size: Vec3, rotation?: Vec3): Vec3 {
   const r21 = b * e + a * d * f;
   const r22 = a * c;
 
-  const halfUserX = Math.abs(r00) * hx + Math.abs(r01) * hy + Math.abs(r02) * hz;
-  const halfUserZ = Math.abs(r10) * hx + Math.abs(r11) * hy + Math.abs(r12) * hz;
-  const halfUserY = Math.abs(r20) * hx + Math.abs(r21) * hy + Math.abs(r22) * hz;
+  // Konverter hver rotert Three.js-akse (tx, ty, tz) til bruker-rom (tx, −tz, ty).
+  return [
+    [r00, -r20, r10],   // lokal bredde (size[0], threeX)
+    [-r02, r22, -r12],  // lokal dybde  (size[1], −threeZ)
+    [r01, -r21, r11],   // lokal høyde  (size[2], threeY)
+  ];
+}
 
-  return [halfUserX, halfUserY, halfUserZ];
+/**
+ * Halv utstrekning langs [X, Y, Z] i brukerens rom etter at figurens
+ * Euler-rotasjon (XYZ, grader) er påført — nøyaktig samme rotasjonsmatrise
+ * som `applyTransform` i shapes.ts.
+ *
+ * For en urotért figur ([0, 0, 0]) gir dette [size[0]/2, size[1]/2, size[2]/2].
+ */
+export function rotatedHalfExtents(size: Vec3, rotation?: Vec3): Vec3 {
+  const [e0, e1, e2] = rotatedLocalAxes(rotation);
+  const h0 = size[0] / 2;
+  const h1 = size[1] / 2;
+  const h2 = size[2] / 2;
+
+  return [
+    Math.abs(e0[0]) * h0 + Math.abs(e1[0]) * h1 + Math.abs(e2[0]) * h2,
+    Math.abs(e0[1]) * h0 + Math.abs(e1[1]) * h1 + Math.abs(e2[1]) * h2,
+    Math.abs(e0[2]) * h0 + Math.abs(e1[2]) * h1 + Math.abs(e2[2]) * h2,
+  ];
+}
+
+/**
+ * Hvor mye hver av figurens lokale akser (`size[0..2]`) skal skaleres når
+ * verdensrommet strekkes med `faktor` langs brukerens [X, Y, Z].
+ *
+ * En figur kan bare lagre lokal størrelse + rotasjon (ingen skjæring). Ved
+ * 90°-rotasjoner treffer dette nøyaktig riktig lokal akse (f.eks. bredde ↔
+ * dybde ved 90° rundt Y, eller høyde ↔ dybde ved 90° rundt X). Ved skrå vinkler
+ * gir lengden av den skalerte enhetsvektoren en jevn, proporsjonal skalering
+ * uten plutselige hopp.
+ */
+export function localScaleFactors(faktor: Vec3, rotation?: Vec3): Vec3 {
+  const [e0, e1, e2] = rotatedLocalAxes(rotation);
+  return [
+    Math.hypot(faktor[0] * e0[0], faktor[1] * e0[1], faktor[2] * e0[2]),
+    Math.hypot(faktor[0] * e1[0], faktor[1] * e1[1], faktor[2] * e1[2]),
+    Math.hypot(faktor[0] * e2[0], faktor[1] * e2[1], faktor[2] * e2[2]),
+  ];
 }
 
 export function shapeHalfExtents(shape: { size: Vec3; rotation?: Vec3 }): Vec3 {
@@ -99,7 +139,10 @@ export const MIN_SPAN_MM = 1;
 /** Ingen figur får bli helt flat — da forsvinner den fra skjermen. */
 const MIN_MEMBER_MM = 0.1;
 
-const r01 = (n: number) => Math.round(n * 10) / 10;
+const r01 = (n: number) => {
+  const v = Math.round(n * 10) / 10;
+  return Object.is(v, -0) ? 0 : v;
+};
 
 /** Den aksejusterte boksen rundt figurene, i brukerens rom. */
 export function selectionBox(members: ResizeMember[]): SelectionBox | null {
@@ -227,14 +270,55 @@ export function resizeSelection(
 ): Array<{ id: string; position: Vec3; size: Vec3 }> {
   const anchor = anchorFor(handle, box);
   const faktor = resizeFactors(box, handle, point);
+  const activeAxes = axesFor(handle);
 
-  return start.map((m) => {
+  const result = start.map((m) => {
     const position = [...m.position] as Vec3;
     const size = [...m.size] as Vec3;
-    for (const a of axesFor(handle)) {
-      position[a] = r01(anchor[a] + (m.position[a] - anchor[a]) * faktor[a]);
-      size[a] = Math.max(MIN_MEMBER_MM, r01(Math.abs(m.size[a] * faktor[a])));
+    const localFaktor = localScaleFactors(faktor, m.rotation);
+
+    for (let i = 0; i < 3; i++) {
+      // Ikke avrund akser som ikke berøres av draget.
+      if (Math.abs(localFaktor[i] - 1) < 1e-9) continue;
+      size[i] = Math.max(MIN_MEMBER_MM, r01(m.size[i] * localFaktor[i]));
     }
+
+    if (start.length === 1) {
+      // For én figur holder vi ankerhjørnet (og bunnflaten ved skrå rotasjon)
+      // nøyaktig på plass ut fra figurens faktiske roterte utstrekning.
+      const oldHalf = rotatedHalfExtents(m.size, m.rotation);
+      const newHalf = rotatedHalfExtents(size, m.rotation);
+      for (const a of activeAxes) {
+        const sign = (m.position[a] >= anchor[a] ? 1 : -1) * (faktor[a] >= 0 ? 1 : -1);
+        position[a] = r01(anchor[a] + sign * newHalf[a]);
+      }
+      if (!activeAxes.includes(2) && Math.abs(newHalf[2] - oldHalf[2]) > 1e-9) {
+        position[2] = r01(box.min[2] + newHalf[2]);
+      }
+    } else {
+      for (const a of activeAxes) {
+        position[a] = r01(anchor[a] + (m.position[a] - anchor[a]) * faktor[a]);
+      }
+    }
+
     return { id: m.id, position, size };
   });
+
+  // For flere figurer som inneholder skråstilte medlemmer: sørg for at hele
+  // utvalgets bunn blir liggende i samme høyde (box.min[2]) som før draget.
+  if (result.length > 1) {
+    let minZ = Infinity;
+    for (let idx = 0; idx < result.length; idx++) {
+      const half = rotatedHalfExtents(result[idx].size, start[idx].rotation);
+      minZ = Math.min(minZ, result[idx].position[2] - half[2]);
+    }
+    const dz = box.min[2] - minZ;
+    if (Number.isFinite(dz) && Math.abs(dz) > 1e-6) {
+      for (const r of result) {
+        r.position[2] = r01(r.position[2] + dz);
+      }
+    }
+  }
+
+  return result;
 }
