@@ -5,6 +5,7 @@ import { getContext, setContext } from 'svelte';
 import type { AkseProject, AkseProjectSummary } from '$lib/models';
 import type { StorageCapabilities } from '$lib/capabilities';
 import type { AkseTexts, AkseLocale } from '$lib/texts';
+import type { AkseSlicerPort } from '$lib/slicer';
 
 /** PORT UT — persistens. Host implementerer mot sin backend. */
 export interface AkseStoragePort {
@@ -24,6 +25,7 @@ export interface AkseSession {
 /** Host-konfig delt med alle Akse-komponenter via context. */
 export interface AkseConfig {
   storage?: AkseStoragePort;        // valgfri — fravær = sky-kapabilitet av
+  slicer?: AkseSlicerPort;          // valgfri — fravær = kun STL-eksport (ingen in-browser slicing)
   session: AkseSession;
   capabilities: StorageCapabilities;
   texts: AkseTexts;

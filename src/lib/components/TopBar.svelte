@@ -9,6 +9,7 @@
   import AkseOpenProjectModal from './AkseOpenProjectModal.svelte';
   import AkseSaveProjectModal from './AkseSaveProjectModal.svelte';
   import AkseNewProjectModal from './AkseNewProjectModal.svelte';
+  import AkseSliceModal from './AkseSliceModal.svelte';
   import { getAkseConfig } from '$lib/config';
   import { generateUuidIsh } from '$lib/util/uuid';
   import { selectAllOnFocus } from '$lib/util/selectAllOnFocus';
@@ -22,6 +23,7 @@
   let showOpenModal = $state(false);
   let showSaveModal = $state(false);
   let showNewProjectModal = $state(false);
+  let sliceStlBuffer = $state<ArrayBuffer | null>(null);
   let showStlMenu = $state(false);
   let stlButtonEl = $state<HTMLButtonElement | null>(null);
   let stlDropdownEl = $state<HTMLDivElement | null>(null);
@@ -97,6 +99,23 @@
     const result = exportProjectToSTL(compiled);
     const filename = (store.project.name || `akse-prosjekt-${store.project.id.slice(0, 8)}`) + '.stl';
     saveAs(new Blob([result.buffer], { type: 'model/stl' }), filename);
+  }
+
+  function handleOpenSlicer() {
+    showStlMenu = false;
+    if (!config.slicer) return;
+    const compiled = csgEngine.compile(store.project.shapes);
+    const validation = validateForExport(compiled, store.project.workplaneSize);
+    if (!validation.ok) {
+      alert(validation.warning);
+      return;
+    }
+    if (validation.outOfBounds && !confirm(validation.warning!)) {
+      return;
+    }
+    // Sentrer X/Y rundt origo (og bunn i Z=0) for in-browser slicere som three-slicer.
+    const result = exportProjectToSTL(compiled, { centerXY: true });
+    sliceStlBuffer = result.buffer;
   }
 
   function handleNewProject() {
@@ -349,7 +368,28 @@
       <i class="fa-solid fa-object-group" aria-hidden="true"></i>
       <span>{exportSelectedLabel}</span>
     </button>
+    {#if config.slicer}
+      <div class="stl-menu-sep" role="separator"></div>
+      <button
+        type="button"
+        class="stl-menu-item"
+        role="menuitem"
+        onclick={handleOpenSlicer}
+      >
+        <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
+        <span>{config.texts.topbarSliceAndPrint}</span>
+      </button>
+    {/if}
   </div>
+{/if}
+
+{#if sliceStlBuffer && config.slicer}
+  <AkseSliceModal
+    slicer={config.slicer}
+    stlBuffer={sliceStlBuffer}
+    projectName={store.project.name || `akse-prosjekt-${store.project.id.slice(0, 8)}`}
+    onClose={() => (sliceStlBuffer = null)}
+  />
 {/if}
 
 {#if showOpenModal}
@@ -587,6 +627,11 @@
   .stl-menu-item:disabled {
     opacity: 0.4;
     cursor: not-allowed;
+  }
+  .stl-menu-sep {
+    height: 1px;
+    background: var(--border-color, #e2e8f0);
+    margin: 4px 6px;
   }
 
   .theme-button {

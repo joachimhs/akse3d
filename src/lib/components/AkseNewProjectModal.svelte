@@ -18,7 +18,11 @@
     onClose: () => void;
   }>();
 
-  let name = $state(config.texts.topbarNewProject);
+  let name = $state(
+    mode === 'app-start' && store.project.name?.trim()
+      ? store.project.name
+      : config.texts.topbarNewProject,
+  );
   let saving = $state(false);
   let saveErr = $state<string | null>(null);
 

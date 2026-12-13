@@ -26,3 +26,14 @@ export { blankProject, DEFAULT_WORKPLANE, DEFAULT_COLORS } from '$lib/models';
 
 export type { AkseGuide, AkseGuideStep, AkseValidator } from '$lib/guide';
 export { runAkseValidator } from '$lib/guide';
+
+export type {
+  AkseInfillPatternOption,
+  AkseSlicerPort,
+  AkseSlicerProfile,
+  AkseSliceOptions,
+  AkseSlicedLayer,
+  AkseSliceResult,
+  AksePrinterTarget,
+} from '$lib/slicer';
+export { AKSE_INFILL_PATTERNS, estimateFilamentGrams, formatPrintTime } from '$lib/slicer';

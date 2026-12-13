@@ -15,8 +15,10 @@
   import type { AkseGuide } from '$lib/guide';
   import type { AkseProject } from '$lib/models';
   import { blankProject } from '$lib/models';
+  import { generateUuidIsh } from '$lib/util/uuid';
   import { preloadFont } from '$lib/akse/textGeometry';
   import { setAkseConfig, type AkseStoragePort, type AkseSession } from '$lib/config';
+  import type { AkseSlicerPort } from '$lib/slicer';
   import { detectBrowserStorage, type StorageCapabilities } from '$lib/capabilities';
   import { resolveTexts, type AkseTexts, type AkseLocale } from '$lib/texts';
   import {
@@ -35,6 +37,7 @@
 
   let {
     storage,
+    slicer,
     session,
     initialProject = null,
     requestedId = null,
@@ -49,6 +52,8 @@
     onOpenGuides,
   } = $props<{
     storage?: AkseStoragePort;
+    /** Valgfri in-browser slicer-port (f.eks. three-slicer WASM + PrintManager). */
+    slicer?: AkseSlicerPort;
     session: AkseSession;
     initialProject?: AkseProject | null;
     requestedId?: string | null;
@@ -108,6 +113,9 @@
     get storage() {
       return storage;
     },
+    get slicer() {
+      return slicer;
+    },
     get session() {
       return session;
     },
@@ -127,7 +135,10 @@
     maxStlTriangles,
   });
 
-  const store = new ProjectStore(storage);
+  const store = new ProjectStore(storage, (savedId) => {
+    cancelDraftSave();
+    clearDraft(savedId);
+  });
   setContext(STORE_CONTEXT_KEY, store);
 
   // Én delt CsgEngine for hele Akse-økten — SceneCanvas kompilerer for visning
@@ -136,8 +147,21 @@
   setContext(CSG_ENGINE_CONTEXT_KEY, csgEngine);
   onDestroy(() => csgEngine.dispose());
 
+  let initializedKey: string | null = null;
   $effect(() => {
     const user = session.user ?? 'anonymous';
+    const targetKey = initialProject ? `cloud:${initialProject.id}` : `blank:${requestedId ?? ''}`;
+    if (initializedKey === targetKey) {
+      // Samme prosjekt som allerede er initiert — session.user har bare oppdatert
+      // seg asynkront. Ikke nullstill prosjektet (det ville kastet gjenopprettet kladd).
+      const readOnly =
+        initialProject && store.project.id === initialProject.id
+          ? initialProject.user !== user
+          : store.readOnly;
+      store.syncUser(user, readOnly);
+      return;
+    }
+    initializedKey = targetKey;
     if (initialProject) {
       const readOnly = initialProject.user !== user;
       store.init(initialProject, user, readOnly);
@@ -200,6 +224,16 @@
     const project = store.project;
     const id = project?.id;
     if (!id || draftCheckedIds.has(id)) return;
+
+    // Et delt prosjekt fra en annen bruker er ikke vårt å gjenopprette i.
+    // Ikke merk id-en som sjekket her: hvis session autentiseres asynkront
+    // rett etter mount, vil readOnly bli false og vi vil sjekke på nytt.
+    if (store.readOnly) {
+      if (firstDraftCheck) draftCheckPending = false;
+      resumeDraftSaves();
+      return;
+    }
+
     draftCheckedIds.add(id);
 
     const wasFirst = firstDraftCheck;
@@ -208,12 +242,6 @@
       if (wasFirst) draftCheckPending = false;
       resumeDraftSaves();
     };
-
-    // Et delt prosjekt fra en annen bruker er ikke vårt å gjenopprette i.
-    if (store.readOnly) {
-      done();
-      return;
-    }
 
     const draft = findDraft(id, (project.shapes?.length ?? 0) === 0, wasFirst);
     if (!draft) {
@@ -231,25 +259,62 @@
       initialProject && initialProject.id === id && initialProject.lastUsedDate
         ? new Date(initialProject.lastUsedDate).getTime()
         : null;
+    suspendDraftSaves();
     draftOffer = draft;
     if (wasFirst) draftCheckPending = false;
     // Merk: resumeDraftSaves() først når brukeren har svart (se handlerne under).
   });
 
-  function restoreDraft() {
+  let restoringDraft = false;
+
+  async function restoreDraft() {
     const draft = draftOffer;
-    draftOffer = null;
-    if (!draft) return;
-    const restored = projectFromDraft(draft);
-    if (restored) {
-      const user = session.user ?? 'anonymous';
-      // Kladden kan være fra et prosjekt som alt finnes i skyen — da skal
-      // Lagre fortsatt oppdatere det, ikke opprette et nytt.
-      const inCloud = !!initialProject && initialProject.id === restored.id;
-      draftCheckedIds.add(restored.id);
-      store.init({ ...restored, user }, user, false, inCloud);
+    if (!draft || restoringDraft) return;
+    restoringDraft = true;
+    try {
+      const restored = projectFromDraft(draft);
+      if (restored) {
+        const user = session.user ?? 'anonymous';
+        let inCloud = (!!initialProject && initialProject.id === restored.id) || !!draft.inCloud;
+        let projectToRestore: AkseProject = { ...restored, user };
+
+        // Kladden kan være fra et prosjekt som alt finnes i skyen — også når
+        // brukeren åpnet et blankt Akse uten ?akseProjectId i URL-en. Sjekk mot
+        // skyen slik at autolagring og Lagre oppdaterer det eksisterende prosjektet
+        // i stedet for å slå av autolagring eller feile på duplikat id.
+        if (
+          storage &&
+          capabilities.cloud.canWrite &&
+          (!initialProject || initialProject.id !== restored.id)
+        ) {
+          try {
+            const existing = await storage.load(restored.id);
+            if (existing) {
+              if (existing.user === user) {
+                inCloud = true;
+              } else {
+                // Tilhører en annen bruker i skyen — ikke overskriv deres prosjekt.
+                inCloud = false;
+                projectToRestore = { ...projectToRestore, id: generateUuidIsh() };
+              }
+            } else {
+              inCloud = false;
+            }
+          } catch {
+            // Nettverksfeil — behold draft.inCloud som beste gjetning.
+          }
+        }
+
+        draftCheckedIds.add(projectToRestore.id);
+        // En gjenopprettet kladd avviker fra lagret versjon og må merkes som
+        // ulagret (hasUnsavedChanges = true) slik at 30s-autolagringen faktisk kjører.
+        store.init(projectToRestore, user, false, inCloud, true);
+      }
+    } finally {
+      draftOffer = null;
+      restoringDraft = false;
+      resumeDraftSaves();
     }
-    resumeDraftSaves();
   }
 
   function discardDraft() {
@@ -272,8 +337,15 @@
     // Les feltene som er verdt å ta vare på, så effekten kjører når de endres.
     void project?.shapes;
     void project?.name;
+    void project?.description;
+    const inCloud = store.isInCloud;
+    const dirty = store.hasUnsavedChanges();
     if (store.readOnly || draftOffer) return;
-    scheduleDraftSave(() => draftFromProject($state.snapshot(store.project)));
+    // Et sky-prosjekt uten ulagrede endringer trenger ikke overskrive en
+    // eventuell kladd (f.eks. rett etter Lukk på gjenopprettingsdialogen eller
+    // rett etter en vellykket skylagring).
+    if (inCloud && !dirty) return;
+    scheduleDraftSave(() => draftFromProject($state.snapshot(store.project), store.isInCloud));
   });
 
   onMount(() => {
@@ -317,10 +389,13 @@
 
   // Auto-save: kun for prosjekter som allerede finnes i cloud.
   $effect(() => {
-    const _ = store.project.shapes;
+    void store.project.shapes;
+    void store.project.name;
+    void store.project.description;
     if (store.readOnly) return;
     if (!capabilities.cloud.canWrite) return;
     if (!store.isInCloud) return;
+    if (!store.hasUnsavedChanges()) return;
     const timer = setTimeout(async () => {
       if (store.readOnly) return;
       if (!store.isInCloud) return;

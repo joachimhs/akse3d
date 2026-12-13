@@ -16,20 +16,20 @@ export function buildGeometry(shape: Shape): THREE.BufferGeometry {
 
     case 'cylinder': {
       // Bygg ved unit-radius, scale non-uniformly for å støtte oval base
-      const g = new THREE.CylinderGeometry(0.5, 0.5, 1, 32);
+      const g = new THREE.CylinderGeometry(0.5, 0.5, 1, 48);
       g.scale(w, h, d);
       return g;
     }
 
     case 'sphere': {
       // Bygg unit-kule, scale non-uniformly for å støtte ellipsoide
-      const g = new THREE.SphereGeometry(0.5, 32, 16);
+      const g = new THREE.SphereGeometry(0.5, 64, 32);
       g.scale(w, h, d);
       return g;
     }
 
     case 'cone': {
-      const g = new THREE.ConeGeometry(0.5, 1, 32);
+      const g = new THREE.ConeGeometry(0.5, 1, 48);
       g.scale(w, h, d);
       return g;
     }
@@ -47,7 +47,7 @@ export function buildGeometry(shape: Shape): THREE.BufferGeometry {
       // Bygg unit-torus (ring-radius=0.375, tube-radius=0.125 → bbox 1×1×0.25)
       // og legg den flatt på arbeidsplaten (hull-aksen opp). Tube-halvtykkelsen
       // er 0.125, så Y skaleres med 4h for at total høyde skal bli nøyaktig h.
-      const g = new THREE.TorusGeometry(0.375, 0.125, 12, 32);
+      const g = new THREE.TorusGeometry(0.375, 0.125, 20, 48);
       g.rotateX(Math.PI / 2);
       g.scale(w, 4 * h, d);
       return g;
@@ -81,9 +81,9 @@ export function buildGeometry(shape: Shape): THREE.BufferGeometry {
 }
 
 /** Oppløsning rundt omdreiningsaksen for halvkule og flat smultring. */
-const LATHE_SEGMENTS = 32;
+const LATHE_SEGMENTS = 48;
 /** Punkter langs buen i profilet. Nok til at kanten ser jevn ut i 3D-print. */
-const LATHE_ARC_STEPS = 16;
+const LATHE_ARC_STEPS = 24;
 
 /**
  * Halvkule: flat i bunnen, rund på toppen.

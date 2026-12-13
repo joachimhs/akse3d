@@ -105,7 +105,19 @@ export function validateForExport(
   return { ok: true };
 }
 
-export function exportProjectToSTL(compiled: CompiledMesh[]): ExportResult {
+export interface ExportStlOptions {
+  /**
+   * Sentrer modellen rundt (0, 0) i X/Y og legg bunnen i Z = 0 før eksport.
+   * Nødvendig for in-browser slicere som `three-slicer`, som plasserer
+   * origo-sentrerte modeller midt på printplaten selv.
+   */
+  centerXY?: boolean;
+}
+
+export function exportProjectToSTL(
+  compiled: CompiledMesh[],
+  options: ExportStlOptions = {},
+): ExportResult {
   const meshes = collectMeshes(compiled);
   if (meshes.length === 0) {
     throw new Error('Cannot export an empty project. Call validateForExport first.');
@@ -121,12 +133,26 @@ export function exportProjectToSTL(compiled: CompiledMesh[]): ExportResult {
   // posisjonen SceneCanvas allerede har satt på c.mesh), og STLExporter baker
   // matrixWorld inn i verteksene — så de havner riktig i filen.
   const eksporterte: THREE.Mesh[] = [];
+  const rawBounds = new THREE.Box3();
   for (const { mesh, position } of meshes) {
     const klone = mesh.clone();
     klone.geometry = makeManifold(mesh.geometry).geometry;
     klone.position.copy(position);
+    klone.geometry.computeBoundingBox();
+    rawBounds.union(klone.geometry.boundingBox!.clone().translate(position));
     eksporterte.push(klone);
     scene.add(klone);
+  }
+
+  if (options.centerXY && !rawBounds.isEmpty()) {
+    const cx = (rawBounds.min.x + rawBounds.max.x) / 2;
+    const cz = (rawBounds.min.z + rawBounds.max.z) / 2;
+    const minY = rawBounds.min.y;
+    for (const m of eksporterte) {
+      m.position.x -= cx;
+      m.position.z -= cz;
+      m.position.y -= minY;
+    }
   }
   // Three.js-scenen er Y-opp; STL/slicer-rom (og brukerens koordinatsystem) er
   // Z-opp. Roter +90° om X slik at brukerens Z-akse (høyde) blir slicerens Z-akse.
@@ -136,9 +162,12 @@ export function exportProjectToSTL(compiled: CompiledMesh[]): ExportResult {
   scene.rotation.x = Math.PI / 2;
   scene.updateMatrixWorld(true);
   const exporter = new STLExporter();
-  // STLExporter.parse(binary) typer returverdien som DataView i nyere @types/three;
-  // bufferet er en ekte ArrayBuffer i runtime. Cast via unknown for streng TS.
-  const buffer = exporter.parse(scene, { binary: true }) as unknown as ArrayBuffer;
+  // STLExporter.parse(binary) returnerer en DataView; pakk ut til ekte ArrayBuffer
+  // slik at den også kan overføres direkte til en Web Worker (f.eks. three-slicer).
+  const parsed = exporter.parse(scene, { binary: true }) as unknown as ArrayBuffer | ArrayBufferView;
+  const buffer = ArrayBuffer.isView(parsed)
+    ? (parsed.buffer.slice(parsed.byteOffset, parsed.byteOffset + parsed.byteLength) as ArrayBuffer)
+    : parsed;
 
   // Tell på det som faktisk ble skrevet — T-kryss-oppryddingen over kan ha
   // splittet trekanter.

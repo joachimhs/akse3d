@@ -41,6 +41,68 @@ export interface AkseTexts {
   topbarExportStlAll: string;
   topbarExportStlSelectedOne: string;
   topbarExportStlSelectedMany: string;
+  topbarSliceAndPrint: string;
+  sliceModalTitle: string;
+  sliceProfileLabel: string;
+  sliceQualityLabel: string;
+  sliceQualityFine: string;
+  sliceQualityNormal: string;
+  sliceQualityFast: string;
+  sliceInfillLabel: string;
+  sliceInfillPatternLabel: string;
+  slicePrimeModeLabel: string;
+  slicePrimeLine: string;
+  slicePrimeSkirt: string;
+  sliceSlowFirstLayerLabel: string;
+  sliceSlowFirstLayerHint: string;
+  sliceSupportsLabel: string;
+  sliceSupportsHint: string;
+  sliceSupportStyleLabel: string;
+  sliceSupportStyleNormal: string;
+  sliceSupportStyleTree: string;
+  sliceBrimLabel: string;
+  sliceBrimHint: string;
+  sliceStrongWallsLabel: string;
+  sliceStrongWallsHint: string;
+  sliceZHopLabel: string;
+  sliceZHopHint: string;
+  slicePresetsLabel: string;
+  sliceFirstLayerView: string;
+  sliceAllLayersView: string;
+  sliceFirstLayerBanner: string;
+  sliceCutFromLayer: string;
+  sliceResetCut: string;
+  sliceRunButton: string;
+  sliceDirtyButton: string;
+  sliceSlicing: string;
+  sliceLayerLabel: string;
+  sliceSingleLayerOnly: string;
+  sliceShowTravel: string;
+  sliceLegendOuterWall: string;
+  sliceLegendInnerWall: string;
+  sliceLegendInfill: string;
+  sliceLegendTopBottom: string;
+  sliceLegendSupport: string;
+  sliceLegendTravel: string;
+  sliceWebglUnavailable: string;
+  sliceEstimatedTime: string;
+  sliceFilament: string;
+  sliceLayersCount: string;
+  sliceDownloadGcode: string;
+  sliceNoPreview: string;
+  sliceDirectPrintHeading: string;
+  sliceSelectPrinterLabel: string;
+  sliceSelectPrinterPlaceholder: string;
+  sliceNoPrintersReady: string;
+  sliceColorNote: string;
+  sliceSendToPrinter: string;
+  sliceSending: string;
+  slicePrinterReady: string;
+  slicePrinterPrinting: string;
+  slicePrinterOffline: string;
+  slicePrintStarted: string;
+  slicePrintFailed: string;
+  sliceErrorGeneric: string;
   topbarThemeToLight: string;
   topbarThemeToDark: string;
   topbarThemeToggle: string;
@@ -502,6 +564,68 @@ export const NB_TEXTS: AkseTexts = {
   topbarExportStlAll: 'Eksporter hele arbeidsflaten',
   topbarExportStlSelectedOne: 'Eksporter valgt figur',
   topbarExportStlSelectedMany: 'Eksporter valgte figurer',
+  topbarSliceAndPrint: 'Slice / 3D-print …',
+  sliceModalTitle: 'Slice og forhåndsvis 3D-print',
+  sliceProfileLabel: 'Skriverprofil',
+  sliceQualityLabel: 'Kvalitet (laghøyde)',
+  sliceQualityFine: 'Fin (0,12 mm)',
+  sliceQualityNormal: 'Normal (0,20 mm)',
+  sliceQualityFast: 'Rask (0,28 mm)',
+  sliceInfillLabel: 'Fyllgrad',
+  sliceInfillPatternLabel: 'Fyllmønster',
+  slicePrimeModeLabel: 'Oppstart (klargjøring av dyse)',
+  slicePrimeLine: 'Linje langs siden',
+  slicePrimeSkirt: 'Runde rundt figuren',
+  sliceSlowFirstLayerLabel: 'Nøyaktig 1. lag (tregere)',
+  sliceSlowFirstLayerHint: 'Printer første lag roligere (25 mm/s) for bedre feste mot byggeplaten',
+  sliceSupportsLabel: 'Støtte for overheng',
+  sliceSupportsHint: 'Holder oppe deler som stikker ut',
+  sliceSupportStyleLabel: 'Støttetype',
+  sliceSupportStyleNormal: 'Normal',
+  sliceSupportStyleTree: 'Trær',
+  sliceBrimLabel: 'Brim (ekstra feste)',
+  sliceBrimHint: 'Tynn kant rundt bunnen så den ikke løsner',
+  sliceStrongWallsLabel: 'Ekstra sterke vegger',
+  sliceStrongWallsHint: 'Tykkere yttervegger for mer holdbar figur',
+  sliceZHopLabel: 'Løft dyse (Z-hop)',
+  sliceZHopHint: 'Løfter dysen ved forflytning så den ikke skraper borti',
+  slicePresetsLabel: 'Hurtigvalg',
+  sliceFirstLayerView: '1. lag (bunn)',
+  sliceAllLayersView: 'Alle lag (3D)',
+  sliceFirstLayerBanner: '1. lag på byggeplaten (sett ovenfra) — ser bunnen liten ut? Skru på Brim eller velg et høyere lag og trykk «Start å print fra dette laget».',
+  sliceCutFromLayer: 'Start å print fra dette laget',
+  sliceResetCut: 'Tilbakestill kutt',
+  sliceRunButton: 'Slice på nytt',
+  sliceDirtyButton: 'Oppdater forhåndsvisning (Slice på nytt)',
+  sliceSlicing: 'Slicer modell …',
+  sliceLayerLabel: 'Lag {current} av {total}',
+  sliceSingleLayerOnly: 'Kun dette laget',
+  sliceShowTravel: 'Vis forflytning (uten print)',
+  sliceLegendOuterWall: 'Vegger',
+  sliceLegendInnerWall: 'Brim/runde',
+  sliceLegendInfill: 'Fyll',
+  sliceLegendTopBottom: 'Topp/bunn',
+  sliceLegendSupport: 'Støtte',
+  sliceLegendTravel: 'Forflytning',
+  sliceWebglUnavailable: 'Kunne ikke starte 3D-forhåndsvisning (WebGL mangler). Du kan fortsatt slice og skrive ut.',
+  sliceEstimatedTime: 'Estimert tid',
+  sliceFilament: 'Filament',
+  sliceLayersCount: 'Antall lag',
+  sliceDownloadGcode: 'Last ned .gcode',
+  sliceNoPreview: 'Ingen lag-forhåndsvisning tilgjengelig for denne sliceren.',
+  sliceDirectPrintHeading: 'Skriv ut direkte på lokalt nettverk',
+  sliceSelectPrinterLabel: 'Velg ledig skriver',
+  sliceSelectPrinterPlaceholder: 'Velg en ledig skriver …',
+  sliceNoPrintersReady: 'Ingen ledige skrivere akkurat nå.',
+  sliceColorNote: 'Husk fargen: sjekk at riktig plast står i skriveren før du starter.',
+  sliceSendToPrinter: 'Start utskrift',
+  sliceSending: 'Sender til skriver …',
+  slicePrinterReady: 'Ledig',
+  slicePrinterPrinting: 'Skriver ut',
+  slicePrinterOffline: 'Frakoblet',
+  slicePrintStarted: 'Utskriften er sendt til {printer}!',
+  slicePrintFailed: 'Kunne ikke starte utskriften.',
+  sliceErrorGeneric: 'Slicing feilet. Prøv igjen eller last ned STL i stedet.',
   topbarThemeToLight: 'Bytt til lys bakgrunn',
   topbarThemeToDark: 'Bytt til mørk bakgrunn',
   topbarThemeToggle: 'Bytt bakgrunn i hovedområdet',
@@ -933,6 +1057,68 @@ export const EN_TEXTS: AkseTexts = {
   topbarExportStlAll: 'Export entire workplane',
   topbarExportStlSelectedOne: 'Export selected shape',
   topbarExportStlSelectedMany: 'Export selected shapes',
+  topbarSliceAndPrint: 'Slice / 3D print …',
+  sliceModalTitle: 'Slice & preview 3D print',
+  sliceProfileLabel: 'Printer profile',
+  sliceQualityLabel: 'Quality (layer height)',
+  sliceQualityFine: 'Fine (0.12 mm)',
+  sliceQualityNormal: 'Normal (0.20 mm)',
+  sliceQualityFast: 'Fast (0.28 mm)',
+  sliceInfillLabel: 'Infill',
+  sliceInfillPatternLabel: 'Infill pattern',
+  slicePrimeModeLabel: 'Start priming',
+  slicePrimeLine: 'Side line',
+  slicePrimeSkirt: 'Loop around model',
+  sliceSlowFirstLayerLabel: 'Accurate 1st layer (slower)',
+  sliceSlowFirstLayerHint: 'Prints the first layer slower (25 mm/s) for better bed adhesion',
+  sliceSupportsLabel: 'Overhang supports',
+  sliceSupportsHint: 'Supports overhanging parts',
+  sliceSupportStyleLabel: 'Support type',
+  sliceSupportStyleNormal: 'Normal',
+  sliceSupportStyleTree: 'Tree',
+  sliceBrimLabel: 'Brim (extra adhesion)',
+  sliceBrimHint: 'Thin rim around the base so it stays put',
+  sliceStrongWallsLabel: 'Extra strong walls',
+  sliceStrongWallsHint: 'Thicker outer walls for a stronger model',
+  sliceZHopLabel: 'Lift nozzle (Z-hop)',
+  sliceZHopHint: 'Lifts nozzle during travel to avoid scraping',
+  slicePresetsLabel: 'Quick presets',
+  sliceFirstLayerView: '1st layer (base)',
+  sliceAllLayersView: 'All layers (3D)',
+  sliceFirstLayerBanner: '1st layer on the build plate (top-down) — base too small? Enable Brim or pick a higher layer and click "Start printing from this layer".',
+  sliceCutFromLayer: 'Start printing from this layer',
+  sliceResetCut: 'Reset cut',
+  sliceRunButton: 'Re-slice',
+  sliceDirtyButton: 'Update preview (Re-slice)',
+  sliceSlicing: 'Slicing model …',
+  sliceLayerLabel: 'Layer {current} of {total}',
+  sliceSingleLayerOnly: 'This layer only',
+  sliceShowTravel: 'Show travel moves',
+  sliceLegendOuterWall: 'Walls',
+  sliceLegendInnerWall: 'Brim/skirt',
+  sliceLegendInfill: 'Infill',
+  sliceLegendTopBottom: 'Top/bottom',
+  sliceLegendSupport: 'Support',
+  sliceLegendTravel: 'Travel',
+  sliceWebglUnavailable: 'Could not start 3D preview (WebGL unavailable). You can still slice and print.',
+  sliceEstimatedTime: 'Estimated time',
+  sliceFilament: 'Filament',
+  sliceLayersCount: 'Layers',
+  sliceDownloadGcode: 'Download .gcode',
+  sliceNoPreview: 'No layer preview available from this slicer.',
+  sliceDirectPrintHeading: 'Print directly on local network',
+  sliceSelectPrinterLabel: 'Select available printer',
+  sliceSelectPrinterPlaceholder: 'Select an available printer …',
+  sliceNoPrintersReady: 'No printers available right now.',
+  sliceColorNote: 'Check filament color: make sure the right plastic is loaded before starting.',
+  sliceSendToPrinter: 'Start print',
+  sliceSending: 'Sending to printer …',
+  slicePrinterReady: 'Ready',
+  slicePrinterPrinting: 'Printing',
+  slicePrinterOffline: 'Offline',
+  slicePrintStarted: 'Print started on {printer}!',
+  slicePrintFailed: 'Could not start print.',
+  sliceErrorGeneric: 'Slicing failed. Try again or download the STL instead.',
   topbarThemeToLight: 'Switch to light background',
   topbarThemeToDark: 'Switch to dark background',
   topbarThemeToggle: 'Toggle background in the main area',

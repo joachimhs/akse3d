@@ -163,7 +163,20 @@ test('draftFromProject tar med navn og antall figurer', () => {
   const d = draftFromProject({ id: 'p1', name: 'Robot', shapes: [{ id: 'a' }, { id: 'b' }] } as any)!;
   assert.equal(d.projectName, 'Robot');
   assert.equal(d.shapeCount, 2);
+  assert.equal(d.inCloud, undefined);
   assert.deepEqual(projectFromDraft(d)!.shapes.length, 2);
+});
+
+test('draftFromProject tar med inCloud når oppgitt og bevares gjennom save/load', () => {
+  const d = draftFromProject({ id: 'p1', name: 'Robot', shapes: [{ id: 'a' }] } as any, true)!;
+  assert.equal(d.inCloud, true);
+  saveDraft(d);
+  assert.equal(loadDraft('p1')!.inCloud, true);
+
+  const localOnly = draftFromProject({ id: 'p2', name: 'Kladd', shapes: [{ id: 'a' }] } as any, false)!;
+  assert.equal(localOnly.inCloud, false);
+  saveDraft(localOnly);
+  assert.equal(loadDraft('p2')!.inCloud, false);
 });
 
 test('projectFromDraft avviser ødelagt innhold', () => {

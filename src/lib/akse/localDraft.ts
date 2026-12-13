@@ -38,6 +38,8 @@ export interface AkseDraft {
   /** Antall figurer da kladden ble skrevet — vises i spørsmålet. */
   shapeCount: number;
   savedAt: number;
+  /** Om prosjektet allerede var lagret i skyen da kladden ble skrevet. */
+  inCloud?: boolean;
 }
 
 /** Det et kladde-oppslag trenger uten å dra med seg hele prosjektet. */
@@ -255,7 +257,7 @@ function pruneOldDrafts(): void {
 }
 
 /** Bygg en kladd av prosjektet slik det er nå. Null når det ikke er noe å ta vare på. */
-export function draftFromProject(project: AkseProject): AkseDraft | null {
+export function draftFromProject(project: AkseProject, inCloud?: boolean): AkseDraft | null {
   if (!project?.id) return null;
   const shapes = Array.isArray(project.shapes) ? project.shapes : [];
   // Et tomt prosjekt er ingenting å gjenopprette — og en tom kladd ville
@@ -273,6 +275,7 @@ export function draftFromProject(project: AkseProject): AkseDraft | null {
     project: serialized,
     shapeCount: shapes.length,
     savedAt: Date.now(),
+    ...(inCloud !== undefined ? { inCloud } : {}),
   };
 }
 

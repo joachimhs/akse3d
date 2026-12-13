@@ -110,9 +110,11 @@ export class ProjectStore {
 
   // Persistens-porten host injiserer. ProjectStore kjenner ingen konkret backend.
   private storage?: AkseStoragePort;
+  private onCloudSave?: (projectId: string) => void;
 
-  constructor(storage?: AkseStoragePort) {
+  constructor(storage?: AkseStoragePort, onCloudSave?: (projectId: string) => void) {
     this.storage = storage;
+    this.onCloudSave = onCloudSave;
   }
 
   /** Be ShapeLibrary åpne PlantegningEditor for en eksisterende sketch-shape. */
@@ -138,6 +140,11 @@ export class ProjectStore {
   // Sporer om dette prosjektet er lagret til cloud minst én gang.
   // $state slik at hasUnsavedChanges() er reaktivt i komponenter.
   private savedToCloud = $state(false);
+  // Teller alle endringer som bør lagres (figurer, navn, beskrivelse, angre/gjør om,
+  // og gjenopprettet kladd). Sammenlignes med savedVersion for å unngå både at
+  // gjenopprettede kladder ser «rene» ut og at endringer mens save() pågår mistes.
+  private mutationVersion = $state(0);
+  private savedVersion = $state(0);
 
   // $state-arrays så canUndo/canRedo blir reaktivt og knappene i TopBar viser riktig state
   private undoStack = $state<Shape[][]>([]);
@@ -150,7 +157,13 @@ export class ProjectStore {
   /** True hvis prosjektet finnes i cloud (har vært lagret minst én gang). */
   isInCloud = $derived(this.savedToCloud);
 
-  init(project: AkseProject, user: string, readOnly = false, isFromCloud = true): void {
+  init(
+    project: AkseProject,
+    user: string,
+    readOnly = false,
+    isFromCloud = true,
+    hasUnsavedChanges = !isFromCloud,
+  ): void {
     // inputMode er med vilje BEVART — det er en per-sesjon UX-preferanse, ikke prosjekt-state.
     // Defensiv: sikre at shapes/workplaneSize er gyldige arrays selv om innkommende data er ufullstendig.
     const safeProject: AkseProject = {
@@ -166,6 +179,20 @@ export class ProjectStore {
     this.undoStack = [];
     this.redoStack = [];
     this.savedToCloud = isFromCloud;
+    this.mutationVersion = hasUnsavedChanges ? 1 : 0;
+    this.savedVersion = 0;
+  }
+
+  /**
+   * Oppdater gjeldende bruker (f.eks. når session autentiseres asynkront etter
+   * mount) uten å nullstille prosjektet eller angre-historikken.
+   */
+  syncUser(user: string, readOnly: boolean): void {
+    this.currentUser = user;
+    this.readOnly = readOnly;
+    if (!this.savedToCloud && user !== 'anonymous' && this.project.user !== user) {
+      this.project = { ...this.project, user };
+    }
   }
 
   /**
@@ -871,12 +898,16 @@ export class ProjectStore {
 
   setName(name: string): void {
     if (this.readOnly) return;
+    if (this.project.name === name) return;
     this.project = { ...this.project, name };
+    this.mutationVersion++;
   }
 
   setDescription(description: string): void {
     if (this.readOnly) return;
+    if ((this.project.description ?? '') === description) return;
     this.project = { ...this.project, description };
+    this.mutationVersion++;
   }
 
   setInputMode(mode: InputMode): void {
@@ -897,15 +928,36 @@ export class ProjectStore {
   async save(): Promise<void> {
     if (this.readOnly) throw new Error('read-only');
     if (!this.storage) throw new Error('Sky-lagring er ikke tilgjengelig');
+    const versionAtSaveStart = this.mutationVersion;
     const now = new Date().toISOString();
-    const projectToSave: AkseProject = { ...this.project, lastUsedDate: now };
+    const owner =
+      !this.savedToCloud && this.currentUser !== 'anonymous'
+        ? this.currentUser
+        : this.project.user;
+    const projectToSave: AkseProject = { ...this.project, user: owner, lastUsedDate: now };
     if (this.savedToCloud) {
       await this.storage.update(projectToSave.id, projectToSave);
     } else {
-      await this.storage.create(projectToSave);
+      try {
+        await this.storage.create(projectToSave);
+      } catch (createErr) {
+        // Hvis prosjektet allerede finnes i skyen for denne brukeren (f.eks. etter
+        // gjenoppretting av kladd før session var klar), fall tilbake til update.
+        const existing = await this.storage.load(projectToSave.id).catch(() => null);
+        if (existing && existing.user === owner) {
+          await this.storage.update(projectToSave.id, projectToSave);
+        } else {
+          throw createErr;
+        }
+      }
       this.savedToCloud = true;
     }
-    this.project = projectToSave;
+    this.savedVersion = versionAtSaveStart;
+    // Behold eventuelle endringer som ble gjort mens lagringen var underveis.
+    this.project = { ...this.project, user: owner, lastUsedDate: now };
+    if (this.mutationVersion === versionAtSaveStart) {
+      this.onCloudSave?.(projectToSave.id);
+    }
   }
 
   /**
@@ -935,8 +987,8 @@ export class ProjectStore {
       },
       this.currentUser,
       false,
+      false,
     );
-    this.savedToCloud = false;
   }
 
   /**
@@ -970,9 +1022,8 @@ export class ProjectStore {
       { ...parsed, id: generateUuidIsh(), user: this.currentUser } as AkseProject,
       this.currentUser,
       false,  // import gir alltid en eid kopi
+      false,  // importert prosjekt finnes ikke i cloud ennå
     );
-    // Importert prosjekt finnes ikke i cloud ennå (init satte true, vi overrider)
-    this.savedToCloud = false;
   }
 
   // Når true, dropper snapshot() for å gruppere drag-bevegelser til én undo-step.
@@ -980,6 +1031,7 @@ export class ProjectStore {
   private snapshotSuspended = false;
 
   private snapshot(): void {
+    this.mutationVersion++;
     if (this.snapshotSuspended) return;
     const current = $state.snapshot(this.project.shapes) as Shape[];
     const last = this.undoStack[this.undoStack.length - 1];
@@ -1009,6 +1061,7 @@ export class ProjectStore {
     if (!prev) return;
     this.redoStack.push($state.snapshot(this.project.shapes) as Shape[]);
     this.project = { ...this.project, shapes: prev };
+    this.mutationVersion++;
   }
 
   redo(): void {
@@ -1017,12 +1070,13 @@ export class ProjectStore {
     if (!next) return;
     this.undoStack.push($state.snapshot(this.project.shapes) as Shape[]);
     this.project = { ...this.project, shapes: next };
+    this.mutationVersion++;
   }
 
 
   /** True hvis prosjektet har endringer som ikke er lagret til cloud. */
   hasUnsavedChanges(): boolean {
-    return !this.savedToCloud || this.undoStack.length > 0;
+    return !this.savedToCloud || this.mutationVersion !== this.savedVersion;
   }
 
   // Derived: hentes i komponenter med store.selectedShapes() eller via $derived
