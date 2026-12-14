@@ -13,6 +13,8 @@
     clipBinaryStlBelowZ,
     estimateFilamentGrams,
     formatPrintTime,
+    getLayerMetrics,
+    injectColorChangePauses,
     type AksePrinterTarget,
     type AkseSliceOptions,
     type AkseSliceResult,
@@ -38,9 +40,10 @@
   let profiles = $state<AkseSlicerProfile[]>([]);
   let selectedProfileId = $state('');
   let baseCutMm = $state(0);
+  let adaptiveLayerHeight = $state(true);
   let layerHeightMm = $state(0.2);
   let infillPercent = $state(15);
-  let infillPattern = $state('cubic');
+  let infillPattern = $state('adaptivecubic');
   let primeMode = $state<'line' | 'skirt'>('line');
   let slowFirstLayer = $state(true);
   let supports = $state(false);
@@ -48,6 +51,9 @@
   let brim = $state(false);
   let strongWalls = $state(false);
   let zHop = $state(false);
+  let ironing = $state(false);
+  let vaseMode = $state(false);
+  let colorChangeLayers = $state<number[]>([]);
 
   let previewMode = $state<'3d' | 'first-layer'>('3d');
   let slicing = $state(false);
@@ -61,6 +67,8 @@
   let showTravel = $state(false);
 
   let printers = $state<AksePrinterTarget[]>([]);
+  let printersState = $state<'idle' | 'loading' | 'ready' | 'error'>('idle');
+  let printersError = $state<string | null>(null);
   let selectedPrinterId = $state('');
   let sendingPrint = $state(false);
   let printFeedback = $state<{ ok: boolean; text: string } | null>(null);
@@ -81,14 +89,23 @@
   );
 
   const availablePrinters = $derived(printers.filter((p) => p.status === 'ready'));
+  const printingPrintersCount = $derived(printers.filter((p) => p.status === 'printing').length);
+  const offlinePrintersCount = $derived(printers.filter((p) => p.status === 'offline').length);
   const selectedPrinter = $derived(
     printers.find((p) => p.id === selectedPrinterId) ?? null,
+  );
+  const showDirectPrint = $derived(
+    Boolean(slicer.sendToPrinter && slicer.getPrinters && slicer.canDirectPrint?.() !== false),
   );
 
   const filamentGrams = $derived(
     result
       ? (result.filamentGrams ?? estimateFilamentGrams(result.filamentMm))
       : 0,
+  );
+
+  const activeLayerMetrics = $derived(
+    result?.layers ? getLayerMetrics(result.layers, visibleLayer - 1) : null,
   );
 
   function markDirty() {
@@ -112,13 +129,29 @@
     const cutDelta = prevLayer ? prevLayer.z : (visibleLayer - 1) * layerHeightMm;
     if (!Number.isFinite(cutDelta) || cutDelta <= 0) return;
     baseCutMm = Math.round((baseCutMm + cutDelta) * 100) / 100;
+    colorChangeLayers = [];
     await runSlice();
   }
 
   async function resetBaseCut() {
     if (baseCutMm <= 0 || slicing) return;
     baseCutMm = 0;
+    colorChangeLayers = [];
     await runSlice();
+  }
+
+  function toggleColorChangeAtLayer(layerNum: number) {
+    if (layerNum <= 1) return;
+    if (colorChangeLayers.includes(layerNum)) {
+      colorChangeLayers = colorChangeLayers.filter((n) => n !== layerNum);
+    } else {
+      colorChangeLayers = [...colorChangeLayers, layerNum].sort((a, b) => a - b);
+    }
+  }
+
+  function getFinalGcode(): string {
+    if (!result) return '';
+    return injectColorChangePauses(result.gcode, colorChangeLayers);
   }
 
   async function runSlice() {
@@ -132,15 +165,19 @@
       const opts: AkseSliceOptions = {
         profileId: selectedProfileId || profiles[0]?.id || 'default',
         layerHeightMm,
+        adaptiveLayerHeight,
         infillPercent,
         infillPattern,
         primeMode,
         slowFirstLayer,
-        supports,
+        supports: vaseMode ? false : supports,
         supportStyle,
         brim,
         strongWalls,
         zHop,
+        ironing: vaseMode ? false : ironing,
+        vaseMode,
+        colorChangeLayers: [...colorChangeLayers],
       };
       // Send en kopi (ev. bunnkuttet) så en worker som overfører bufferet ikke tømmer stlBuffer ved re-slice.
       const copy = getActiveStlBuffer();
@@ -150,6 +187,8 @@
         },
       });
       result = res;
+      const totalLayers = res.layers?.length ?? res.layerCount;
+      colorChangeLayers = colorChangeLayers.filter((n) => n >= 2 && n <= totalLayers);
       sliceDirty = false;
       if (previewMode === 'first-layer') {
         visibleLayer = 1;
@@ -172,7 +211,7 @@
   function handleDownloadGcode() {
     if (!result) return;
     const base = (projectName || 'akse-modell').replace(/[^\w\-æøåÆØÅ]+/g, '_');
-    saveAs(new Blob([result.gcode], { type: 'text/plain;charset=utf-8' }), `${base}.gcode`);
+    saveAs(new Blob([getFinalGcode()], { type: 'text/plain;charset=utf-8' }), `${base}.gcode`);
   }
 
   async function handleSendToPrinter() {
@@ -185,7 +224,7 @@
       const res = await slicer.sendToPrinter({
         printerId: selectedPrinterId,
         filename: `${base}.gcode`,
-        gcode: result.gcode,
+        gcode: getFinalGcode(),
         stl: getActiveStlBuffer(),
         profileId: selectedProfileId,
       });
@@ -449,6 +488,30 @@
     };
   }
 
+  async function loadPrinters() {
+    if (!slicer.getPrinters || slicer.canDirectPrint?.() === false) return;
+    if (printersState === 'loading') return;
+    printersState = 'loading';
+    printersError = null;
+    try {
+      const list = await slicer.getPrinters();
+      printers = list;
+      printersState = 'ready';
+      const stillReady = list.find((p) => p.id === selectedPrinterId && p.status === 'ready');
+      if (stillReady) {
+        selectedPrinterId = stillReady.id;
+      } else {
+        const firstReady = list.find((p) => p.status === 'ready');
+        selectedPrinterId = firstReady ? firstReady.id : '';
+      }
+    } catch (err) {
+      printers = [];
+      selectedPrinterId = '';
+      printersState = 'error';
+      printersError = err instanceof Error ? err.message : t.slicePrintersUnreachable;
+    }
+  }
+
   onMount(async () => {
     window.addEventListener('keydown', handleKeyDown);
     initPreview();
@@ -463,17 +526,8 @@
       errorMsg = err instanceof Error ? err.message : t.sliceErrorGeneric;
     }
 
-    if (slicer.getPrinters) {
-      slicer
-        .getPrinters()
-        .then((list) => {
-          printers = list;
-          const firstReady = list.find((p) => p.status === 'ready');
-          if (firstReady) selectedPrinterId = firstReady.id;
-        })
-        .catch(() => {
-          printers = [];
-        });
+    if (slicer.getPrinters && slicer.canDirectPrint?.() !== false) {
+      void loadPrinters();
     }
 
     await runSlice();
@@ -613,6 +667,16 @@
               >
                 ✂ {t.sliceCutFromLayer}
               </button>
+              <button
+                type="button"
+                class="btn-color-layer"
+                class:active={colorChangeLayers.includes(visibleLayer)}
+                disabled={visibleLayer <= 1 || slicing}
+                onclick={() => toggleColorChangeAtLayer(visibleLayer)}
+                title={t.sliceColorChangeHint}
+              >
+                🎨 {t.sliceColorChangeAdd}
+              </button>
               {#if baseCutMm > 0}
                 <span class="cut-badge">-{baseCutMm.toFixed(1)} mm</span>
                 <button
@@ -624,15 +688,40 @@
                   {t.sliceResetCut}
                 </button>
               {/if}
+              {#each colorChangeLayers as ccLayer (ccLayer)}
+                <button
+                  type="button"
+                  class="color-badge"
+                  onclick={() => toggleColorChangeAtLayer(ccLayer)}
+                  title={t.sliceColorChangeHint}
+                >
+                  🎨 {interpolate(t.sliceColorChangeBadge, { layer: String(ccLayer) })} ✕
+                </button>
+              {/each}
             </div>
+            {#if colorChangeLayers.length > 0}
+              <p class="color-change-hint">{t.sliceColorChangeHint}</p>
+            {/if}
             <div class="layer-meta">
-              <span>
+              <span class="layer-info-text">
                 {interpolate(t.sliceLayerLabel, {
                   current: String(visibleLayer),
                   total: String(result.layers.length),
                 })}
                 {#if result.layers[visibleLayer - 1]}
-                  ({result.layers[visibleLayer - 1].z.toFixed(2)} mm)
+                  · Z {result.layers[visibleLayer - 1].z.toFixed(2)} mm
+                {/if}
+                {#if activeLayerMetrics}
+                  {#if activeLayerMetrics.layerHeightMm > 0}
+                    · {interpolate(t.sliceLayerHeightShort, { height: activeLayerMetrics.layerHeightMm.toFixed(2) })}
+                  {/if}
+                  · {#if activeLayerMetrics.fillKind === 'solid'}
+                    {t.sliceLayerInfillSolid}
+                  {:else if activeLayerMetrics.fillKind === 'none'}
+                    {t.sliceLayerInfillNone}
+                  {:else}
+                    {interpolate(t.sliceLayerInfillShort, { percent: String(activeLayerMetrics.infillPercent) })}
+                  {/if}
                 {/if}
               </span>
               <div class="layer-toggles">
@@ -663,41 +752,48 @@
       <div class="controls-col">
         <div class="field">
           <span class="field-label">{t.sliceQualityLabel}</span>
-          <div class="pill-group">
+          <div class="pill-group two-col">
             <button
               type="button"
-              class:active={layerHeightMm === 0.12}
+              class:active={adaptiveLayerHeight}
               onclick={() => {
-                layerHeightMm = 0.12;
+                adaptiveLayerHeight = true;
                 markDirty();
               }}
             >
-              {t.sliceQualityFine}
+              {t.sliceQualityAdaptive}
             </button>
             <button
               type="button"
-              class:active={layerHeightMm === 0.2}
+              class:active={!adaptiveLayerHeight}
               onclick={() => {
-                layerHeightMm = 0.2;
+                adaptiveLayerHeight = false;
                 markDirty();
               }}
             >
-              {t.sliceQualityNormal}
-            </button>
-            <button
-              type="button"
-              class:active={layerHeightMm === 0.28}
-              onclick={() => {
-                layerHeightMm = 0.28;
-                markDirty();
-              }}
-            >
-              {t.sliceQualityFast}
+              {t.sliceQualityManual}
             </button>
           </div>
+          {#if adaptiveLayerHeight}
+            <p class="hint">{t.sliceQualityAdaptiveHint}</p>
+          {:else}
+            <select
+              id="akse-slice-layer-height"
+              value={String(layerHeightMm)}
+              onchange={(e) => {
+                layerHeightMm = Number((e.currentTarget as HTMLSelectElement).value) || 0.2;
+                markDirty();
+              }}
+              aria-label={t.sliceQualityLabel}
+            >
+              <option value="0.12">{t.sliceQualityFine}</option>
+              <option value="0.2">{t.sliceQualityNormal}</option>
+              <option value="0.28">{t.sliceQualityFast}</option>
+            </select>
+          {/if}
         </div>
 
-        <div class="field">
+        <div class="field" class:field-disabled={vaseMode}>
           <div class="label-row">
             <label for="akse-slice-infill">{t.sliceInfillLabel}</label>
             <div class="number-input-wrap">
@@ -707,7 +803,8 @@
                 min="0"
                 max="100"
                 step="1"
-                value={infillPercent}
+                disabled={vaseMode}
+                value={vaseMode ? 0 : infillPercent}
                 oninput={handleInfillNumberInput}
                 onblur={handleInfillNumberInput}
                 aria-label={t.sliceInfillLabel}
@@ -721,15 +818,17 @@
             min="0"
             max="100"
             step="5"
+            disabled={vaseMode}
             bind:value={infillPercent}
             oninput={markDirty}
           />
         </div>
 
-        <div class="field">
+        <div class="field" class:field-disabled={vaseMode}>
           <label for="akse-slice-infill-pattern">{t.sliceInfillPatternLabel}</label>
           <select
             id="akse-slice-infill-pattern"
+            disabled={vaseMode}
             bind:value={infillPattern}
             onchange={markDirty}
           >
@@ -791,9 +890,27 @@
             <input type="checkbox" bind:checked={zHop} onchange={markDirty} />
             <span><strong>{t.sliceZHopLabel}</strong></span>
           </label>
+          <label class="toggle-row" title={t.sliceIroningHint}>
+            <input type="checkbox" disabled={vaseMode} bind:checked={ironing} onchange={markDirty} />
+            <span><strong>{t.sliceIroningLabel}</strong></span>
+          </label>
+          <label class="toggle-row" title={t.sliceVaseModeHint}>
+            <input
+              type="checkbox"
+              bind:checked={vaseMode}
+              onchange={() => {
+                if (vaseMode) {
+                  supports = false;
+                  ironing = false;
+                }
+                markDirty();
+              }}
+            />
+            <span><strong>{t.sliceVaseModeLabel}</strong></span>
+          </label>
         </div>
 
-        {#if supports}
+        {#if supports && !vaseMode}
           <div class="field">
             <span class="field-label">{t.sliceSupportStyleLabel}</span>
             <div class="pill-group two-col">
@@ -858,50 +975,100 @@
         </button>
 
         {#if result}
-          {#if slicer.sendToPrinter && printers.length > 0}
-            <div class="field">
-              <label for="akse-printer-select">{t.sliceSelectPrinterLabel}</label>
-              {#if availablePrinters.length > 0}
-                <select
-                  id="akse-printer-select"
-                  bind:value={selectedPrinterId}
-                  onchange={() => (printFeedback = null)}
-                >
-                  {#if !selectedPrinter || selectedPrinter.status !== 'ready'}
-                    <option value="">{t.sliceSelectPrinterPlaceholder}</option>
+          {#if showDirectPrint}
+            <div class="printer-box">
+              <div class="printer-box-header">
+                <span class="printer-status-line">
+                  <i
+                    class="status-dot"
+                    class:status-dot--ok={printersState === 'ready' && availablePrinters.length > 0}
+                    class:status-dot--warn={printersState === 'ready' && availablePrinters.length === 0}
+                    class:status-dot--err={printersState === 'error'}
+                    class:status-dot--busy={printersState === 'loading'}
+                    aria-hidden="true"
+                  ></i>
+                  {#if printersState === 'loading'}
+                    {t.slicePrintersLoading}
+                  {:else if printersState === 'error'}
+                    {t.slicePrintersUnreachable}
+                  {:else if printers.length > 0}
+                    {interpolate(t.slicePrintersSummary, {
+                      ready: String(availablePrinters.length),
+                      printing: String(printingPrintersCount),
+                      offline: String(offlinePrintersCount),
+                    })}
+                  {:else}
+                    {t.sliceNoPrintersReady}
                   {/if}
-                  {#each availablePrinters as p (p.id)}
-                    <option value={p.id}>{p.name}</option>
-                  {/each}
-                </select>
-              {:else}
-                <p class="hint">{t.sliceNoPrintersReady}</p>
+                </span>
+                <button
+                  type="button"
+                  class="btn-refresh-printers"
+                  onclick={loadPrinters}
+                  disabled={printersState === 'loading'}
+                  title={t.slicePrintersRefresh}
+                >
+                  <i
+                    class="fa-solid fa-rotate"
+                    class:fa-spin={printersState === 'loading'}
+                    aria-hidden="true"
+                  ></i>
+                  {t.slicePrintersRefresh}
+                </button>
+              </div>
+
+              {#if printersState === 'error' && printersError && printersError !== t.slicePrintersUnreachable}
+                <p class="hint">{printersError}</p>
+              {/if}
+
+              {#if printersState === 'ready' && printers.length > 0}
+                <div class="field">
+                  <label for="akse-printer-select">{t.sliceSelectPrinterLabel}</label>
+                  {#if availablePrinters.length > 0}
+                    <select
+                      id="akse-printer-select"
+                      bind:value={selectedPrinterId}
+                      onchange={() => (printFeedback = null)}
+                    >
+                      {#if !selectedPrinter || selectedPrinter.status !== 'ready'}
+                        <option value="">{t.sliceSelectPrinterPlaceholder}</option>
+                      {/if}
+                      {#each availablePrinters as p (p.id)}
+                        <option value={p.id}>{p.name}</option>
+                      {/each}
+                    </select>
+                  {:else}
+                    <p class="hint">{t.sliceNoPrintersReady}</p>
+                  {/if}
+                </div>
+
+                {#if availablePrinters.length > 0}
+                  <p class="color-note">{t.sliceColorNote}</p>
+
+                  <button
+                    type="button"
+                    class="btn-print"
+                    disabled={!result || !selectedPrinterId || sendingPrint}
+                    onclick={handleSendToPrinter}
+                  >
+                    <i class="fa-solid fa-play" aria-hidden="true"></i>
+                    {#if sendingPrint}
+                      {t.sliceSending}
+                    {:else if selectedPrinter && selectedPrinter.status === 'ready'}
+                      {t.sliceSendToPrinter} ({selectedPrinter.name})
+                    {:else}
+                      {t.sliceSelectPrinterPlaceholder}
+                    {/if}
+                  </button>
+                {/if}
+
+                {#if printFeedback}
+                  <div class="alert" class:ok={printFeedback.ok} class:error={!printFeedback.ok}>
+                    {printFeedback.text}
+                  </div>
+                {/if}
               {/if}
             </div>
-
-            <p class="color-note">{t.sliceColorNote}</p>
-
-            <button
-              type="button"
-              class="btn-print"
-              disabled={!result || !selectedPrinterId || sendingPrint}
-              onclick={handleSendToPrinter}
-            >
-              <i class="fa-solid fa-play" aria-hidden="true"></i>
-              {#if sendingPrint}
-                {t.sliceSending}
-              {:else if selectedPrinter && selectedPrinter.status === 'ready'}
-                {t.sliceSendToPrinter} ({selectedPrinter.name})
-              {:else}
-                {t.sliceSelectPrinterPlaceholder}
-              {/if}
-            </button>
-
-            {#if printFeedback}
-              <div class="alert" class:ok={printFeedback.ok} class:error={!printFeedback.ok}>
-                {printFeedback.text}
-              </div>
-            {/if}
           {/if}
 
           <button type="button" class="btn-secondary" onclick={handleDownloadGcode}>
@@ -1177,6 +1344,116 @@
     font-weight: 600;
     font-family: inherit;
     cursor: pointer;
+  }
+  .btn-color-layer {
+    padding: 4px 10px;
+    border: 1px solid #9333ea;
+    background: #faf5ff;
+    color: #7e22ce;
+    border-radius: 7px;
+    font-size: 12px;
+    font-weight: 700;
+    font-family: inherit;
+    cursor: pointer;
+  }
+  .btn-color-layer:hover:not(:disabled) {
+    background: #f3e8ff;
+  }
+  .btn-color-layer.active {
+    background: #7e22ce;
+    color: #ffffff;
+  }
+  .btn-color-layer:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  .color-badge {
+    border: 1px solid #d8b4fe;
+    background: #f3e8ff;
+    color: #6b21a8;
+    font-size: 11.5px;
+    font-weight: 700;
+    font-family: inherit;
+    padding: 3px 8px;
+    border-radius: 999px;
+    cursor: pointer;
+  }
+  .color-badge:hover {
+    background: #e9d5ff;
+  }
+  .color-change-hint {
+    margin: 0;
+    font-size: 11px;
+    color: var(--text-secondary, #475569);
+  }
+  .field-disabled {
+    opacity: 0.5;
+  }
+  .printer-box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 9px 10px;
+    border: 1px solid var(--border-color, #e2e8f0);
+    border-radius: 10px;
+    background: var(--akse-tint, #f8fafc);
+  }
+  .printer-box-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .printer-status-line {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-primary, #334155);
+  }
+  .status-dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    padding: 0;
+    margin: 0;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: #94a3b8;
+  }
+  .status-dot.status-dot--ok { background: #16a34a; }
+  .status-dot.status-dot--warn { background: #f59e0b; }
+  .status-dot.status-dot--err { background: #dc2626; }
+  .status-dot.status-dot--busy {
+    background: #0284c7;
+    animation: akse-dot-pulse 1s ease-in-out infinite;
+  }
+  @keyframes akse-dot-pulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.35; transform: scale(0.8); }
+  }
+  .btn-refresh-printers {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 8px;
+    border: 1px solid var(--border-color, #cbd5e1);
+    background: var(--card-bg, #ffffff);
+    color: var(--text-primary, #0f172a);
+    border-radius: 6px;
+    font-size: 11.5px;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .btn-refresh-printers:hover:not(:disabled) {
+    background: #f1f5f9;
+  }
+  .btn-refresh-printers:disabled {
+    opacity: 0.6;
+    cursor: wait;
   }
   .dot.wall-out { background: #ff3b6b; }
   .dot.wall-in { background: #00d4ff; }

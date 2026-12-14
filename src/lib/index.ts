@@ -34,6 +34,15 @@ export type {
   AkseSliceOptions,
   AkseSlicedLayer,
   AkseSliceResult,
+  AkseLayerMetrics,
   AksePrinterTarget,
 } from '$lib/slicer';
-export { AKSE_INFILL_PATTERNS, estimateFilamentGrams, formatPrintTime } from '$lib/slicer';
+export {
+  AKSE_INFILL_PATTERNS,
+  clipBinaryStlBelowZ,
+  computeAdaptiveLayerHeights,
+  estimateFilamentGrams,
+  formatPrintTime,
+  getLayerMetrics,
+  injectColorChangePauses,
+} from '$lib/slicer';

@@ -384,7 +384,28 @@ a { color: var(--blaa-moerk); }
 
 .kort:hover { transform: translateY(-4px); box-shadow: 0 12px 28px rgba(44, 62, 80, 0.1); }
 
-.kort-ikon { font-size: 1.7rem; display: block; margin-bottom: 10px; }
+.kort-ikon {
+  display: inline-grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  border-radius: 12px;
+  background: rgba(74, 144, 226, 0.12);
+  color: var(--blaa-moerk);
+  margin-bottom: 14px;
+}
+
+.kort:nth-child(2) .kort-ikon {
+  background: rgba(230, 126, 34, 0.14);
+  color: var(--oransje);
+}
+
+.kort:nth-child(3) .kort-ikon {
+  background: rgba(39, 174, 96, 0.14);
+  color: var(--groenn);
+}
+
+.kort-ikon svg { width: 24px; height: 24px; display: block; }
 
 .kort h3 { font-size: 1.12rem; margin-bottom: 6px; }
 
@@ -449,7 +470,89 @@ a { color: var(--blaa-moerk); }
 @keyframes pil-ned { 0%, 100% { transform: translateY(0); opacity: 1; } 50% { transform: translateY(5px); opacity: 0.6; } }
 
 /* ==========================================================================
-   03 — Plantegning (mørk seksjon)
+   03 — Se Akse i aksjon (animerte GIF-demoer)
+   ========================================================================== */
+
+.seksjon--aksjon {
+  background: var(--hvit);
+  border-top: var(--kant);
+  border-bottom: var(--kant);
+}
+
+.demo-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 24px;
+  margin-top: 38px;
+}
+
+.demo-kort {
+  display: flex;
+  flex-direction: column;
+  background: var(--papir);
+  border: var(--kant);
+  border-radius: var(--radius);
+  overflow: hidden;
+  box-shadow: 0 10px 28px rgba(44, 62, 80, 0.08);
+  transition: transform 0.22s ease, box-shadow 0.22s ease, border-color 0.22s ease;
+}
+
+.demo-kort:hover {
+  transform: translateY(-5px);
+  box-shadow: 0 18px 40px rgba(44, 62, 80, 0.14);
+  border-color: var(--blaa);
+}
+
+.demo-ramme {
+  position: relative;
+  background: #fff;
+  border-bottom: var(--kant);
+  overflow: hidden;
+  aspect-ratio: 19 / 12;
+}
+
+.demo-ramme img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.demo-merke {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  font-family: var(--font-display);
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #fff;
+  background: rgba(44, 62, 80, 0.82);
+  backdrop-filter: blur(4px);
+  border-radius: 999px;
+  padding: 2px 10px;
+}
+
+.demo-kort:nth-child(2) .demo-merke { background: rgba(230, 126, 34, 0.92); }
+.demo-kort:nth-child(3) .demo-merke { background: rgba(39, 174, 96, 0.92); }
+
+.demo-tekst {
+  padding: 20px 22px 22px;
+}
+
+.demo-tekst h3 {
+  font-size: 1.15rem;
+  margin-bottom: 8px;
+}
+
+.demo-tekst p {
+  font-size: 0.94rem;
+  color: var(--blekk-lys);
+}
+
+/* ==========================================================================
+   04 — Plantegning (mørk seksjon)
    ========================================================================== */
 
 .seksjon--plantegning {
@@ -529,6 +632,76 @@ a { color: var(--blaa-moerk); }
 
 .punkt-ikon--oransje { background: rgba(230, 126, 34, 0.25); color: #f3a45f; }
 .punkt-ikon--groenn { background: rgba(39, 174, 96, 0.25); color: #5fd699; }
+
+/* ==========================================================================
+   05 — Tegningsverktøyet (frihåndstegning)
+   ========================================================================== */
+
+.seksjon--tegning {
+  background: var(--hvit);
+  border-bottom: var(--kant);
+}
+
+.seksjon--tegning .uthev { color: var(--oransje); }
+
+.tegning-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  gap: 32px;
+  margin-top: 38px;
+  align-items: center;
+}
+
+.tegning-bilde {
+  border-radius: var(--radius);
+  overflow: hidden;
+  border: var(--kant);
+  box-shadow: var(--skygge);
+  background: var(--hvit);
+}
+
+.tegning-bilde img { width: 100%; }
+
+.tegning-bilde figcaption {
+  font-size: 0.85rem;
+  color: var(--blekk-lys);
+  background: var(--papir);
+  border-top: var(--kant);
+  padding: 10px 16px;
+}
+
+.tegning-punkter {
+  list-style: none;
+  display: grid;
+  gap: 20px;
+}
+
+.tegning-punkter h3 {
+  font-size: 1.08rem;
+  margin-bottom: 4px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.tegning-punkter p { font-size: 0.94rem; color: var(--blekk-lys); }
+.tegning-punkter strong { color: var(--blekk); }
+
+.tegning-ikon {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 auto;
+  border-radius: 9px;
+  background: rgba(74, 144, 226, 0.14);
+  color: var(--blaa-moerk);
+}
+
+.tegning-ikon svg { width: 18px; height: 18px; display: block; }
+
+.tegning-ikon--oransje { background: rgba(230, 126, 34, 0.16); color: var(--oransje); }
+.tegning-ikon--groenn { background: rgba(39, 174, 96, 0.16); color: var(--groenn); }
 
 /* ==========================================================================
    04 — Grunnfigurer
@@ -619,7 +792,37 @@ a { color: var(--blaa-moerk); }
 
 .funksjon:hover { transform: translateX(4px); }
 
-.funksjon h3 { font-size: 1.1rem; margin-bottom: 6px; }
+.funksjon h3 {
+  font-size: 1.1rem;
+  margin-bottom: 8px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.funksjon-ikon {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  flex: 0 0 auto;
+  border-radius: 8px;
+  background: rgba(74, 144, 226, 0.13);
+  color: var(--blaa-moerk);
+}
+
+.funksjon:nth-child(3n + 2) .funksjon-ikon {
+  background: rgba(230, 126, 34, 0.14);
+  color: var(--oransje);
+}
+
+.funksjon:nth-child(3n) .funksjon-ikon {
+  background: rgba(39, 174, 96, 0.14);
+  color: var(--groenn);
+}
+
+.funksjon-ikon svg { width: 17px; height: 17px; display: block; }
+
 .funksjon p { font-size: 0.95rem; color: var(--blekk-lys); }
 
 /* ==========================================================================
@@ -710,7 +913,9 @@ a { color: var(--blaa-moerk); }
   .hero { grid-template-columns: 1fr; }
   .hero-bilde { order: 2; margin-top: 12px; }
   .akse-y { left: 78%; }
-  .plantegning-grid { grid-template-columns: 1fr; }
+  .demo-grid { grid-template-columns: 1fr; }
+  .plantegning-grid,
+  .tegning-grid { grid-template-columns: 1fr; }
   .plantegning-bilde--stor,
   .plantegning-bilde--liten,
   .plantegning-punkter { grid-column: 1; grid-row: auto; }

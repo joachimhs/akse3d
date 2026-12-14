@@ -11,6 +11,7 @@
   import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
   import { ProjectStore, STORE_CONTEXT_KEY } from '$lib/akse/ProjectStore.svelte';
   import { CsgEngine, CSG_ENGINE_CONTEXT_KEY, buildShapeGeometry, type CompiledMesh } from '$lib/akse/csgEngine';
+  import { isFontLoaded, onFontLoaded } from '$lib/akse/textGeometry';
   import { buildGeometry, defaultsForKind, applyTransform } from '$lib/akse/shapes';
   import { shapeHalfExtents } from '$lib/akse/resizeSelection';
   import { rotateShapesRigidly } from '$lib/akse/groupRotation';
@@ -2095,9 +2096,21 @@
     scene.background = new THREE.Color(SCENE_BG[theme]);
   });
 
+  let fontReady = $state(isFontLoaded());
+
   $effect(() => {
-    // Track shapes (Svelte 5 reactivity)
+    const unsub = onFontLoaded(() => {
+      fontReady = true;
+    });
+    return unsub;
+  });
+
+  $effect(() => {
+    // Track shapes og fontReady (Svelte 5 reactivity) — slik at tekstfigurer som
+    // ble lastet fra sky eller localStorage før fonten var ferdig lastet alltid
+    // kompileres på nytt straks fonten er klar.
     const shapes = store.project.shapes;
+    void fontReady;
     if (rebuildTimer) clearTimeout(rebuildTimer);
     // Under en flytting, størrelsesendring eller live rotasjon bygges ingenting om —
     // se liveMove, liveResize og liveRotate.

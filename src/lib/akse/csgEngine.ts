@@ -10,7 +10,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { Brush, Evaluator, SUBTRACTION } from 'three-bvh-csg';
 import type { Shape } from '$lib/models';
 import { buildGeometry, applyTransform } from './shapes';
-import { buildTextGeometrySync } from './textGeometry';
+import { buildTextGeometrySync, isFontLoaded } from './textGeometry';
 import { buildScribbleGeometry, buildScribbleGeometryFromPaths, buildScribbleFilledGeometryFromPaths } from './scribbleGeometry';
 import { extrudeSketch } from './plantegning/sketchExtrude';
 import { buildStlGeometry } from './stlImport';
@@ -541,7 +541,7 @@ function hashGroup(shapes: Shape[], origin: [number, number, number]): string {
       const pathStr = effectiveGroupPath(s).join('/');
       const base = `${s.id}|${s.kind}|${s.mode}|${pathStr}|${s.color}|${rel(s.position)}|${s.rotation.join(',')}|${s.size.join(',')}`;
       if (s.kind === 'text') {
-        return `${base}|${s.text}|${s.textHeight ?? ''}`;
+        return `${base}|${s.text}|${s.textHeight ?? ''}|font:${isFontLoaded() ? '1' : '0'}`;
       }
       if (s.kind === 'scribble') {
         // Hash basert på paths (eller fallback til points). Bruk total lengde + sum av første 20 tall.

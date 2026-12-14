@@ -8,8 +8,27 @@ import opentype from 'opentype.js';
 
 let cachedFont: any = null;
 let cachedFontPromise: Promise<any> | null = null;
+const fontListeners = new Set<() => void>();
 
 const DEFAULT_FONT_URL = '/fonts/inter-regular.ttf';
+
+/** Returnerer true når fonten er ferdig lastet og buildTextGeometrySync() kan bygge geometri. */
+export function isFontLoaded(): boolean {
+  return cachedFont !== null;
+}
+
+/**
+ * Abonner på når fonten er ferdig lastet. Hvis fonten allerede er lastet,
+ * kalles `cb` ikke automatisk — sjekk `isFontLoaded()` eller bruk den i onMount.
+ */
+export function onFontLoaded(cb: () => void): () => void {
+  if (cachedFont) {
+    cb();
+    return () => {};
+  }
+  fontListeners.add(cb);
+  return () => fontListeners.delete(cb);
+}
 
 async function loadFont(url: string = DEFAULT_FONT_URL): Promise<any> {
   if (cachedFont) return cachedFont;
@@ -23,6 +42,14 @@ async function loadFont(url: string = DEFAULT_FONT_URL): Promise<any> {
     .then((buf) => {
       const font = opentype.parse(buf);
       cachedFont = font;
+      for (const cb of [...fontListeners]) {
+        try {
+          cb();
+        } catch {
+          // Ikke la én lytter stoppe andre.
+        }
+      }
+      fontListeners.clear();
       return font;
     })
     .catch((err) => {
